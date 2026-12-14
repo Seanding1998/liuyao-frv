@@ -10,32 +10,37 @@
     指定 --seed 时改用可复现的伪随机（用于"重看同一卦"）
   - 逐枚立币三态：每枚硬币落地那一刻，由同一次抽取当场定为「正/反/立」，
     单枚立起约 1/6000；任意一枚立起 → 整卦作废（退出码 3，不产出卦象）
+  - 子时不占硬阻断：完整子时 23:00-00:59（含子初 23:00-23:59 与子正 00:00-00:59）
+    阻断自动起卦（退出码 4，不产出卦象），劝用户于丑时（01:00）之后再来起卦；
+    手动排盘（--yao / --gua-name / --from-json）或显式 --allow-zishi 可放行（复盘/测试）
   - 双轨干支计算：sxtwl（优先，精确到节气）→ 纯 Python（回退，内嵌 2026-2086 年数据）
   - 定主卦/变卦/世应/六神兽/六亲/伏神
   - 输出结构化 JSON，匹配六爻解卦 Skill 的输入格式
 
 用法：
-  python paipan.py --subject "所问之事" [--intent "意图类别"] [--year YYYY --month MM --day DD --hour HH --minute MM] [--yao "111111"] [--gua-name "火地晋"] [--dong-yao "3"] [--edge-prob P] [--seed N]
+  python paipan.py --subject "所问之事" [--intent "意图类别"] [--year YYYY --month MM --day DD --hour HH --minute MM] [--yao "111111"] [--gua-name "火地晋"] [--dong-yao "3"] [--edge-prob P] [--seed N] [--allow-zishi]
 
-  --subject     所占之事（必填）
-  --intent      意图类别：求财|官运|学业|感情|健康|出行|失物|词讼|天气|通用（默认通用）
-  --yao         手动六爻编码（6位 1-4 字符串，自下而上），不提供则随机生成
-  --gua-name    手动排盘：只报卦名（如「火地晋」；支持八纯卦简称「乾」），自动换算编码
-  --dong-yao    手动排盘：动爻位置（如「3」或「初爻,五爻」；缺省为静卦）
-  --bian-gua    手动排盘：报变卦名，与本卦逐爻取差自动得动爻（与 --dong-yao 互斥）
-  --seed        随机数种子（指定后摇卦可复现，用于重看同一卦；不指定则时间随机）
-  --year        公历年（默认当前）
-  --month       公历月
-  --day         公历日
-  --hour        小时 0-23
-  --minute      分钟
-  --edge-prob   单枚硬币立起概率（默认 1/6000；设 0 可关闭立币校验）
+  --subject      所占之事（必填）
+  --intent       意图类别：求财|官运|学业|感情|健康|出行|失物|词讼|天气|通用（默认通用）
+  --yao          手动六爻编码（6位 1-4 字符串，自下而上），不提供则随机生成
+  --gua-name     手动排盘：只报卦名（如「火地晋」；支持八纯卦简称「乾」），自动换算编码
+  --dong-yao     手动排盘：动爻位置（如「3」或「初爻,五爻」；缺省为静卦）
+  --bian-gua     手动排盘：报变卦名，与本卦逐爻取差自动得动爻（与 --dong-yao 互斥）
+  --seed         随机数种子（指定后摇卦可复现，用于重看同一卦；不指定则时间随机）
+  --year         公历年（默认当前）
+  --month        公历月
+  --day          公历日
+  --hour         小时 0-23
+  --minute       分钟
+  --edge-prob    单枚硬币立起概率（默认 1/6000；设 0 可关闭立币校验）
+  --allow-zishi  显式放行子时（23:00-00:59）自动起卦（仅用于复盘/测试）
 
 退出码：
   0 = 成功
   1 = 参数/计算错误（含 --gua-name 无法识别、intent 非法、年份越界等）
   2 = 孕产拦截（frv 免费版合规门禁；拦截发生在建目录之前，无残留文件）
   3 = 立币作废（本轮起卦无效，应隔日再占；保留 -o 目录与作废记录）
+  4 = 子时不占阻断（23:00-00:59 禁止自动起卦，请于丑时 01:00 后再来；保留 -o 目录与阻断记录）
 
 依赖：sxtwl（可选，`pip install sxtwl`；未安装时自动回退到纯 Python 计算）
 """
@@ -107,6 +112,67 @@ class CoinEdgeError(Exception):
         self.edge_prob = edge_prob
         super().__init__(
             f"第{yao_pos}爻（自下而上）第{coin_index}枚硬币竖直站立（立币），起卦作废"
+        )
+
+
+# ═══════════════════════════════════════════════════════════════
+#  子时不占（完整子时 23:00-00:59 硬阻断自动起卦）
+# ═══════════════════════════════════════════════════════════════
+#
+# 背景（详考见 references/zishi-buzhan.md）：
+#   古代对「子初（23:00）换日」与「子正（00:00）换日」争议极大——历法史上既有
+#   《景初历》特例，亦有元代赵友钦《革象新书》明确 0 点换日；因日辰与旬空随换日
+#   口径整盘剧变，清代不少术数书干脆主张「子时不占 / 子时不算」。
+#   本脚本对完整子时（23:00-00:59，含子初 23:00-23:59 与子正 00:00-00:59）
+#   硬阻断自动起卦（退出码 4），劝用户于丑时（01:00）之后再来；手动排盘
+#   （--yao / --gua-name / --from-json）或显式 --allow-zishi 放行（复盘/测试）。
+
+ZISHI_BLOCK_EXIT_CODE = 4
+ZISHI_HOURS = (23, 0)
+
+
+def is_zishi(hour):
+    """判断小时（0-23）是否落入完整子时（23:00-00:59）。"""
+    return int(hour) in ZISHI_HOURS
+
+
+def zishi_subperiod(hour):
+    """返回子时分段名：23 → '子初'，0 → '子正'；非子时返回空串。"""
+    h = int(hour)
+    if h == 23:
+        return "子初"
+    if h == 0:
+        return "子正"
+    return ""
+
+
+def next_available_after_zishi(year, month, day, hour):
+    """计算子时结束后最近的可起卦时刻（丑时 01:00），返回 'YYYY-MM-DD 01:00'。"""
+    base = date(int(year), int(month), int(day))
+    if int(hour) == 23:
+        target = base + timedelta(days=1)
+    else:
+        target = base
+    return f"{target.strftime('%Y-%m-%d')} 01:00"
+
+
+class ZishiBlockedError(Exception):
+    """起卦时间处于子时（23:00-00:59）→ 本轮自动起卦硬阻断。"""
+
+    def __init__(self, year, month, day, hour, minute=0):
+        self.year = int(year)
+        self.month = int(month)
+        self.day = int(day)
+        self.hour = int(hour)
+        self.minute = int(minute)
+        self.subperiod = zishi_subperiod(self.hour)
+        self.time_str = f"{self.year:04d}-{self.month:02d}-{self.day:02d} {self.hour:02d}:{self.minute:02d}"
+        self.next_available_time = next_available_after_zishi(
+            self.year, self.month, self.day, self.hour
+        )
+        super().__init__(
+            f"当前时间 {self.time_str} 处于子时（{self.subperiod}，23:00-00:59），"
+            f"依「子时不占」规程阻断自动起卦，请于丑时（{self.next_available_time}）之后再来"
         )
 
 
@@ -1622,6 +1688,51 @@ def _emit_coin_edge_void(err, output_path=None):
     return 3
 
 
+def _emit_zishi_block(err, output_path=None):
+    """子时不占：打印横幅、写阻断记录 JSON（若指定 -o），返回退出码 4。
+
+    阻断时不产出 paipan_result.json，改在同目录写 paipan_void.json，
+    供 SKILL.md 第零步子时不占分支落盘记录并劝用户于丑时（01:00）之后再来起卦。
+    """
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    period_label = f"{err.subperiod}（{'23:00-23:59' if err.hour == 23 else '00:00-00:59'}）"
+
+    print("=" * 60, file=sys.stderr)
+    print("[ZISHI_BLOCKED] 子时不占：本轮自动起卦已阻断", file=sys.stderr)
+    print(f"  起卦时间：{err.time_str}（{period_label}，完整子时 23:00-00:59）", file=sys.stderr)
+    print("  原因：古代对子初（23:00）与子正（00:00）换日争议极大，日柱与旬空归属易生分歧，故遵古法子时不占。",
+          file=sys.stderr)
+    print(f"  建议：请于 {err.next_available_time}（丑时）之后再来起卦", file=sys.stderr)
+    print("  提示：若为复盘或测试，请使用手动排盘（--yao / --gua-name / --from-json）或显式传入 --allow-zishi",
+          file=sys.stderr)
+    print("=" * 60, file=sys.stderr)
+
+    if output_path:
+        void_path = output_path
+        if not void_path.lower().endswith("paipan_void.json"):
+            void_path = os.path.join(os.path.dirname(output_path) or ".",
+                                     "paipan_void.json")
+        payload = {
+            "void": True,
+            "reason": "zishi_blocked",
+            "subperiod": err.subperiod,
+            "time": err.time_str,
+            "hour": err.hour,
+            "minute": err.minute,
+            "timestamp": timestamp,
+            "next_available_time": err.next_available_time,
+            "message": (
+                f"当前起卦时间 {err.time_str} 处于完整子时（23:00-00:59，{err.subperiod}），"
+                f"古代对子初与子正换日争议极大，依规程子时不占，请于丑时（{err.next_available_time}）之后再来起卦。"
+            ),
+        }
+        with open(void_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(f"📝 阻断记录已写入: {void_path}", file=sys.stderr)
+
+    return ZISHI_BLOCK_EXIT_CODE
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="六爻自动排盘 — 三币摇卦 + 四柱 + 定卦 + 伏神",
@@ -1653,11 +1764,13 @@ def main():
     parser.add_argument("--month", type=int, default=None)
     parser.add_argument("--day", type=int, default=None)
     parser.add_argument("--hour", type=int, default=None)
-    parser.add_argument("--minute", type=int, default=0)
+    parser.add_argument("--minute", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None,
                         help="随机数种子（指定后摇卦可复现，用于重看同一卦；不指定则采用时间随机）")
     parser.add_argument("--edge-prob", type=float, default=DEFAULT_EDGE_PROB,
                         help="单枚硬币立起概率（默认 1/6000；设 0 关闭立币校验）")
+    parser.add_argument("--allow-zishi", action="store_true",
+                        help="显式放行子时（23:00-00:59）自动起卦（仅用于复盘/测试）")
     parser.add_argument("-o", "--output", default=None,
                         help="输出 JSON 到文件（推荐，避免终端编码问题）")
     args = parser.parse_args()
@@ -1691,22 +1804,6 @@ def main():
             sys.exit(1)
         args.manual = True
 
-    # 摇卦随机源：
-    #   --seed 指定 → 可复现伪随机（"重看同一卦"用，逐位等同 random.Random(seed)）
-    #   未指定     → 分层物理熵（RDSEED / 平台熵 / urandom / 抖动）→ HKDF → HMAC-DRBG
-    entropy_info = None
-    if args.seed is not None and not args.yao:
-        toss_rng = random.Random(args.seed)
-    elif not args.yao:
-        toss_rng = make_time_rng()
-        entropy_info = getattr(toss_rng, "provenance", None)
-        if entropy_info:
-            print(f"[熵源] {entropy_info['primary']} ← "
-                  f"{'+'.join(entropy_info['sources'])}  "
-                  f"seed:{entropy_info['seed_sha256']}", file=sys.stderr)
-    else:
-        toss_rng = None  # --yao 手动模式不摇卦
-
     if is_pregnancy_blocked_request(args.subject, args.intent):
         print(pregnancy_block_message(args.subject, args.intent), file=sys.stderr)
         sys.exit(2)
@@ -1723,9 +1820,16 @@ def main():
     month = args.month if args.month is not None else now.month
     day = args.day if args.day is not None else now.day
     hour = args.hour if args.hour is not None else now.hour
-    minute = args.minute
+    minute = args.minute if args.minute is not None else (now.minute if args.hour is None else 0)
 
-    # --from-json 模式：直接导入已有排盘数据，标准化输出
+    if not (0 <= hour <= 23):
+        print(f"错误：--hour 必须在 0-23 之间，当前为 {hour}", file=sys.stderr)
+        sys.exit(1)
+    if not (0 <= minute <= 59):
+        print(f"错误：--minute 必须在 0-59 之间，当前为 {minute}", file=sys.stderr)
+        sys.exit(1)
+
+    # --from-json 模式：直接导入已有排盘数据，标准化输出（放行，不受子时不占阻断）
     if args.from_json:
         try:
             with open(args.from_json, "r", encoding="utf-8") as f:
@@ -1749,9 +1853,35 @@ def main():
             sys.stdout.write("\n")
         return
 
+    # 子时不占硬阻断（完整子时 23:00-00:59，含子初与子正）：
+    #   仅拦截自动起卦；手动排盘（--yao / --gua-name）与 --allow-zishi 放行。
+    if not args.yao and not args.allow_zishi and is_zishi(hour):
+        try:
+            err = ZishiBlockedError(year, month, day, hour, minute)
+        except ValueError as e:
+            print(f"错误：无效的日期组合：{e}", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(_emit_zishi_block(err, args.output))
+
+    # 摇卦随机源：
+    #   --seed 指定 → 可复现伪随机（"重看同一卦"用，逐位等同 random.Random(seed)）
+    #   未指定     → 分层物理熵（RDSEED / 平台熵 / urandom / 抖动）→ HKDF → HMAC-DRBG
+    entropy_info = None
+    if args.seed is not None and not args.yao:
+        toss_rng = random.Random(args.seed)
+    elif not args.yao:
+        toss_rng = make_time_rng()
+        entropy_info = getattr(toss_rng, "provenance", None)
+        if entropy_info:
+            print(f"[熵源] {entropy_info['primary']} ← "
+                  f"{'+'.join(entropy_info['sources'])}  "
+                  f"seed:{entropy_info['seed_sha256']}", file=sys.stderr)
+    else:
+        toss_rng = None  # --yao 手动模式不摇卦
+
     # 六爻编码
     if args.yao:
-        # 手动排盘：无实体掷币，不做立币校验
+        # 手动排盘：无实体掷币，不做立币校验，亦不受子时不占阻断
         yao_str = args.yao.strip()
         if len(yao_str) != 6 or not all(c in "1234" for c in yao_str):
             print("错误：--yao 必须是 6 位 1-4 的字符串（如 121314）", file=sys.stderr)

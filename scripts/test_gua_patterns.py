@@ -20,7 +20,10 @@
 
 import sys
 import os
+import json
 import random
+import subprocess
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from paipan import (
@@ -35,6 +38,11 @@ from paipan import (
     CoinEdgeError,
     DEFAULT_EDGE_PROB,
     make_time_rng,
+    ZISHI_BLOCK_EXIT_CODE,
+    is_zishi,
+    zishi_subperiod,
+    next_available_after_zishi,
+    ZishiBlockedError,
 )
 
 
@@ -1060,6 +1068,170 @@ def test_time_rng(failures):
         failures.append(f"  ✗ 时间随机摇卦返回非法编码：{ygua!r}")
 
 
+def test_zishi_block(failures):
+    """子时不占机制：完整子时 23:00-00:59 判定、再占时刻、CLI 硬阻断与放行路径。"""
+    print("=== 测试 12：子时不占（23:00-00:59 硬阻断 + 复盘/测试放行）===")
+
+    # 1. 24 小时边界全检：仅 23 点（子初）与 0 点（子正）为子时
+    for h in range(24):
+        expected = h in (23, 0)
+        actual = is_zishi(h)
+        if actual != expected:
+            failures.append(f"  ✗ is_zishi({h}) 期望 {expected}，实际 {actual}")
+
+    # 2. 分段名称校验
+    if zishi_subperiod(23) != "子初":
+        failures.append(f"  ✗ zishi_subperiod(23) 期望 '子初'，实际 {zishi_subperiod(23)!r}")
+    if zishi_subperiod(0) != "子正":
+        failures.append(f"  ✗ zishi_subperiod(0) 期望 '子正'，实际 {zishi_subperiod(0)!r}")
+    if zishi_subperiod(1) != "":
+        failures.append(f"  ✗ zishi_subperiod(1) 期望 ''，实际 {zishi_subperiod(1)!r}")
+
+    # 3. 丑时（01:00）再占时刻计算（含跨日、跨年、同日）
+    next_cases = [
+        ((2026, 12, 13, 23), "2026-12-14 01:00", "子初跨日"),
+        ((2026, 12, 31, 23), "2027-01-01 01:00", "子初跨年"),
+        ((2026, 12, 14, 0),  "2026-12-14 01:00", "子正同日"),
+    ]
+    for args_tuple, exp_next, label in next_cases:
+        act_next = next_available_after_zishi(*args_tuple)
+        if act_next != exp_next:
+            failures.append(
+                f"  ✗ next_available_after_zishi（{label}）期望 {exp_next!r}，实际 {act_next!r}"
+            )
+
+    err_obj = ZishiBlockedError(2026, 12, 13, 23, 45)
+    if err_obj.subperiod != "子初" or err_obj.next_available_time != "2026-12-14 01:00":
+        failures.append(
+            f"  ✗ ZishiBlockedError 字段异常：subperiod={err_obj.subperiod!r}, "
+            f"next_available_time={err_obj.next_available_time!r}"
+        )
+
+    # 4. CLI 集成测试：阻断 / 正常边界 / 手动放行 / --from-json / --allow-zishi / 孕产门禁优先
+    paipan_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paipan.py")
+
+    def run_cli(extra_args):
+        cmd = [sys.executable, paipan_script] + extra_args
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # 4a. 子初 23:15 自动起卦 → 退出码 4，不写 paipan_result.json，写 paipan_void.json
+        dir_23 = os.path.join(tmpdir, "case_23")
+        os.makedirs(dir_23)
+        out_23 = os.path.join(dir_23, "paipan_result.json")
+        r = run_cli([
+            "--subject", "子初测试", "--intent", "通用",
+            "--year", "2026", "--month", "12", "--day", "13",
+            "--hour", "23", "--minute", "15",
+            "--seed", "42", "--edge-prob", "0", "-o", out_23,
+        ])
+        if r.returncode != ZISHI_BLOCK_EXIT_CODE:
+            failures.append(
+                f"  ✗ 子初 23:15 自动起卦期望退出码 {ZISHI_BLOCK_EXIT_CODE}，实际 {r.returncode}"
+            )
+        if os.path.exists(out_23):
+            failures.append("  ✗ 子初阻断时不应生成 paipan_result.json")
+        void_23 = os.path.join(dir_23, "paipan_void.json")
+        if not os.path.exists(void_23):
+            failures.append("  ✗ 子初阻断时未生成 paipan_void.json")
+        else:
+            with open(void_23, "r", encoding="utf-8") as f:
+                vp = json.load(f)
+            if vp.get("void") is not True or vp.get("reason") != "zishi_blocked":
+                failures.append(f"  ✗ 子初 paipan_void.json 标识错误：{vp}")
+            if vp.get("subperiod") != "子初" or vp.get("next_available_time") != "2026-12-14 01:00":
+                failures.append(f"  ✗ 子初 paipan_void.json 时间字段错误：{vp}")
+
+        # 4b. 子正 00:45 自动起卦 → 退出码 4，subperiod=子正
+        dir_00 = os.path.join(tmpdir, "case_00")
+        os.makedirs(dir_00)
+        out_00 = os.path.join(dir_00, "paipan_result.json")
+        r = run_cli([
+            "--subject", "子正测试", "--intent", "通用",
+            "--year", "2026", "--month", "12", "--day", "14",
+            "--hour", "0", "--minute", "45",
+            "--seed", "42", "--edge-prob", "0", "-o", out_00,
+        ])
+        if r.returncode != ZISHI_BLOCK_EXIT_CODE:
+            failures.append(
+                f"  ✗ 子正 00:45 自动起卦期望退出码 {ZISHI_BLOCK_EXIT_CODE}，实际 {r.returncode}"
+            )
+        void_00 = os.path.join(dir_00, "paipan_void.json")
+        if not os.path.exists(void_00):
+            failures.append("  ✗ 子正阻断时未生成 paipan_void.json")
+        else:
+            with open(void_00, "r", encoding="utf-8") as f:
+                vp0 = json.load(f)
+            if vp0.get("subperiod") != "子正" or vp0.get("next_available_time") != "2026-12-14 01:00":
+                failures.append(f"  ✗ 子正 paipan_void.json 时间字段错误：{vp0}")
+
+        # 4c. 非子时边界（22:59 亥时、01:00 丑时）→ 正常放行（退出码 0）
+        for h, m, tag in [(22, 59, "亥时22:59"), (1, 0, "丑时01:00")]:
+            out_ok = os.path.join(tmpdir, f"ok_{h}_{m}.json")
+            r = run_cli([
+                "--subject", f"{tag}测试", "--intent", "通用",
+                "--year", "2026", "--month", "12", "--day", "14",
+                "--hour", str(h), "--minute", str(m),
+                "--seed", "42", "--edge-prob", "0", "-o", out_ok,
+            ])
+            if r.returncode != 0 or not os.path.exists(out_ok):
+                failures.append(f"  ✗ {tag} 应正常起卦（退出码 0），实际退出码 {r.returncode}")
+
+        # 4d. 手动排盘 --yao / --gua-name 在子时放行
+        out_yao = os.path.join(tmpdir, "manual_yao.json")
+        r = run_cli([
+            "--subject", "手动yao子时复盘", "--intent", "通用",
+            "--yao", "111111", "--year", "2026", "--month", "12", "--day", "13",
+            "--hour", "23", "--minute", "30", "-o", out_yao,
+        ])
+        if r.returncode != 0 or not os.path.exists(out_yao):
+            failures.append(f"  ✗ 子时 --yao 手动排盘应放行，实际退出码 {r.returncode}")
+
+        out_gua = os.path.join(tmpdir, "manual_gua.json")
+        r = run_cli([
+            "--subject", "手动gua-name子时复盘", "--intent", "通用",
+            "--gua-name", "火地晋", "--dong-yao", "3",
+            "--year", "2026", "--month", "12", "--day", "14",
+            "--hour", "0", "--minute", "10", "-o", out_gua,
+        ])
+        if r.returncode != 0 or not os.path.exists(out_gua):
+            failures.append(f"  ✗ 子时 --gua-name 手动排盘应放行，实际退出码 {r.returncode}")
+
+        # 4e. --from-json 在子时放行
+        out_imp = os.path.join(tmpdir, "import_zishi.json")
+        r = run_cli([
+            "--subject", "导入子时复盘", "--intent", "通用",
+            "--from-json", out_yao,
+            "--year", "2026", "--month", "12", "--day", "13",
+            "--hour", "23", "--minute", "50", "-o", out_imp,
+        ])
+        if r.returncode != 0 or not os.path.exists(out_imp):
+            failures.append(f"  ✗ 子时 --from-json 导入模式应放行，实际退出码 {r.returncode}")
+
+        # 4f. 显式 --allow-zishi 在子初和子正均放行
+        for h, tag in [(23, "子初"), (0, "子正")]:
+            out_allow = os.path.join(tmpdir, f"allow_{h}.json")
+            r = run_cli([
+                "--subject", f"显式放行{tag}", "--intent", "通用",
+                "--year", "2026", "--month", "12", "--day", "14",
+                "--hour", str(h), "--minute", "20",
+                "--seed", "42", "--edge-prob", "0", "--allow-zishi", "-o", out_allow,
+            ])
+            if r.returncode != 0 or not os.path.exists(out_allow):
+                failures.append(f"  ✗ {tag} --allow-zishi 显式放行失败，退出码 {r.returncode}")
+
+        # 4g. frv 孕产门禁在子时仍优先返回退出码 2
+        r = run_cli([
+            "--subject", "怀孕能不能顺利", "--intent", "通用",
+            "--year", "2026", "--month", "12", "--day", "13",
+            "--hour", "23", "--minute", "15",
+        ])
+        if r.returncode != 2:
+            failures.append(f"  ✗ frv 孕产拦截在子时应优先返回退出码 2，实际 {r.returncode}")
+
+    print("  24 小时边界 + 分段/跨日跨年丑时时刻 + CLI 退出码 4 阻断、4 类放行路径与孕产门禁优先已执行")
+
+
 def main():
     failures = []
 
@@ -1076,6 +1248,7 @@ def main():
     test_you_gui_hun_rule_consistency(failures)
     test_coin_edge_void(failures)
     test_time_rng(failures)
+    test_zishi_block(failures)
 
     if failures:
         print(f"\n❌ 失败 {len(failures)} 项:")
@@ -1083,7 +1256,7 @@ def main():
             print(f)
         sys.exit(1)
     else:
-        print(f"\n✅ 全部 13 类测试通过。")
+        print(f"\n✅ 全部 14 类测试通过。")
         sys.exit(0)
 
 
