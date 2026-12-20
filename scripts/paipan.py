@@ -1639,6 +1639,11 @@ class LiuYaoPaipan:
             "entropy": entropy_info,
         }
 
+        dong_positions = [ln["pos"] for ln in lines if ln.get("dong")]
+        gua_plain = build_gua_plain_slice(main_gua_name, bian_gua_name, dong_positions)
+        if gua_plain:
+            result["gua_plain"] = gua_plain
+
         return result
 
 
@@ -1733,7 +1738,106 @@ def _emit_zishi_block(err, output_path=None):
     return ZISHI_BLOCK_EXIT_CODE
 
 
+def _load_gua_plain_db() -> dict:
+    """读取本地离线 64 卦《周易》原文与通俗短释（零外部依赖）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "..", "references", "64-gua-plain.json"),
+        os.path.join(here, "64-gua-plain.json"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
+
+
+def _format_gua_plain_item(name: str, db: dict, dong_positions=()) -> dict | None:
+    """抽取单卦精简视图（不含无关爻辞），用于写入 paipan_result.json 或 --lookup-gua。"""
+    key = str(name or "").strip()
+    if not key or "静卦" in key:
+        return None
+    entry = db.get(key)
+    if not isinstance(entry, dict):
+        return None
+    item = {
+        "name": key,
+        "keywords": entry.get("keywords", ""),
+        "plain": entry.get("plain", ""),
+        "da_xiang": entry.get("da_xiang", ""),
+        "gua_ci": entry.get("gua_ci", ""),
+    }
+    yao_ci_map = entry.get("yao_ci") if isinstance(entry.get("yao_ci"), dict) else {}
+    dong_ci = {}
+    for pos in sorted({int(p) for p in (dong_positions or ()) if str(p).isdigit()}):
+        ci = yao_ci_map.get(str(pos))
+        if isinstance(ci, dict):
+            dong_ci[str(pos)] = ci
+    if dong_ci:
+        item["dong_yao_ci"] = dong_ci
+    return item
+
+
+def build_gua_plain_slice(ben_gua: str, bian_gua: str = "", dong_positions=()) -> dict | None:
+    """仅抽取本卦、变卦与动爻爻辞的小切片（约 200-300 token，避免整读 64 卦 JSON）。"""
+    db = _load_gua_plain_db()
+    if not db:
+        return None
+    ben_item = _format_gua_plain_item(ben_gua, db, dong_positions=dong_positions)
+    bian_item = _format_gua_plain_item(bian_gua, db)
+    if not ben_item and not bian_item:
+        return None
+    return {"ben": ben_item, "bian": bian_item}
+
+
+def _run_lookup_gua_cli(argv: list[str]) -> int:
+    """独立只读子命令：按卦名精确抽取 1–2 卦（可选 --dong 3,6），绝不整读输出全表。"""
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    lp = argparse.ArgumentParser(description="按卦名精确查询本地 references/64-gua-plain.json")
+    lp.add_argument("--lookup-gua", nargs="+", required=True, help="1 个或多个卦名（如：风地观 水山蹇）")
+    lp.add_argument("--dong", default="", help="动爻爻位，逗号分隔（仅作用于首个本卦，如：3,6）")
+    largs = lp.parse_args(argv)
+
+    dong_positions = [int(x.strip()) for x in largs.dong.split(",") if x.strip().isdigit()]
+    db = _load_gua_plain_db()
+    if not db:
+        print("错误：未找到 references/64-gua-plain.json", file=sys.stderr)
+        return 1
+
+    names = [n.strip() for n in largs.lookup_gua if n.strip()]
+    if len(names) == 1:
+        item = _format_gua_plain_item(names[0], db, dong_positions=dong_positions)
+        if not item:
+            print(f"错误：未在 64-gua-plain.json 中找到卦名 '{names[0]}'", file=sys.stderr)
+            return 1
+        out = item
+    else:
+        ben = _format_gua_plain_item(names[0], db, dong_positions=dong_positions)
+        bian = _format_gua_plain_item(names[1], db)
+        missing = [n for n, it in ((names[0], ben), (names[1], bian)) if "静卦" not in n and it is None]
+        if missing:
+            print(f"错误：未在 64-gua-plain.json 中找到卦名 {missing}", file=sys.stderr)
+            return 1
+        out = {"ben": ben, "bian": bian}
+        if len(names) > 2:
+            out["extra"] = [
+                it for it in (_format_gua_plain_item(n, db) for n in names[2:]) if it is not None
+            ]
+
+    json.dump(out, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+    return 0
+
+
 def main():
+    if "--lookup-gua" in sys.argv[1:]:
+        sys.exit(_run_lookup_gua_cli(sys.argv[1:]))
     parser = argparse.ArgumentParser(
         description="六爻自动排盘 — 三币摇卦 + 四柱 + 定卦 + 伏神",
         formatter_class=argparse.RawDescriptionHelpFormatter,

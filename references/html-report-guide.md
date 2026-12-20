@@ -573,4 +573,4 @@ HTML 报告生成后，必须执行以下验证：
 
 ## 本地《周易》卦爻辞数据
 
-生成器自动读取离线静态文件 `references/64-gua-plain.json`（含 64 卦卦辞、大象、384 条爻辞与通俗短释），将其融入三栏卦象盘面与动爻爻辞参考条。全程纯基础 CSS 与本机系统字体，无任何外部网络依赖。
+生成器自动读取离线静态文件 `references/64-gua-plain.json`（含 64 卦卦辞、大象、384 条爻辞与通俗短释），将其融入三栏卦象盘面与动爻爻辞参考条。全程纯基础 CSS 与本机系统字体，无任何外部网络依赖。为避免将 64 卦全量 JSON 读入模型上下文，`scripts/paipan.py` 在排盘时自动将本次 `ben` / `bian` / `dong_yao_ci` 轻量切片写入 `paipan_result.json` 的 `gua_plain` 字段；旧盘或临时查互/错/综卦可使用 `python scripts/paipan.py --lookup-gua <卦名...> [--dong 3,6]` 精准查询。
