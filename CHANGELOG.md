@@ -18,6 +18,18 @@
 
 - **HTML 精装排版与离线周易切片（2026-12-21）**：重点回看 v2.0.14；纯基础 CSS + 本机系统字体（零外链/零外部字体），宣纸矿物设色 + 左侧导览 + 历表五行五色徽章与虚线空亡 + 64 卦/384 条爻辞离线库 `references/64-gua-plain.json`；`paipan.py` 自动写入 `gua_plain` 精简切片（`874 B` vs 全量 `62.5 KB`），并提供 `--lookup-gua` 查询子命令，**严禁整读 64 卦 JSON**。
 
+## v2.0.15 (2026-12-21)
+
+### 方案 B 定界里程碑：独立演进起点 + 三份现代基础类象 + 新版 Hero 横幅
+
+> 本版为 `frv` 免费开源版的正式定界里程碑：**自本版起 `frv` 独立节奏演进维护，不再跟 `main` 盲目追求同号发版**。保留既有孕产拦截门禁、裁剪 `孕产/寻人/阳宅` 场景与 `meta.edition == "免费基础版"` 校验。
+
+**改动**：
+- `references/`（方案 B 轻度下放）：更新 `64-gua.md`、`bagua-leixiang.md`、`shier-dizhi-leixiang.md` 三份精炼现代化基础类象，**严格剔除 `寻人` / `阳宅` / `孕产` / `64-gua-yongfa` 相关条目**。
+- **高级版隔离（保留在 `main` 独享）**：不包含 `zonghe-yingyong-leixiang.md`、`64-gua-yongfa.md`、`liuqin-liushen-leixiang.md` 重构版、`两象定一象` 工作流及 `.xiangyi-scene` 渲染子区。
+- `README.md` & `docs/figures/hero-banner.png`：同步新版画册风 Hero 横幅，移除私有仓库与内部分支结构图说明，完整保留支付宝 / 微信 / Touch 'n Go 赞赏码。
+- 版本同步 `2.0.14` → `2.0.15`（五处一致）。
+
 ## v2.0.14 (2026-12-21)
 
 ### 精装古籍矿物设色报告、离线 64 卦《周易》经典库与按需切片查询——同构 main v2.0.14
