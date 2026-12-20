@@ -20,14 +20,13 @@
 
 ## v2.0.15 (2026-12-21)
 
-### 方案 B 定界里程碑：独立演进起点 + 三份现代基础类象 + 新版 Hero 横幅
+### 基础类象现代化更新与视觉门面升级
 
-> 本版为 `frv` 免费开源版的正式定界里程碑：**自本版起 `frv` 独立节奏演进维护，不再跟 `main` 盲目追求同号发版**。保留既有孕产拦截门禁、裁剪 `孕产/寻人/阳宅` 场景与 `meta.edition == "免费基础版"` 校验。
+> 精炼更新三份基础类象参考并升级开源版 README 视觉与文档结构；后续按开源版自身节奏独立维护更新。
 
 **改动**：
-- `references/`（方案 B 轻度下放）：更新 `64-gua.md`、`bagua-leixiang.md`、`shier-dizhi-leixiang.md` 三份精炼现代化基础类象，**严格剔除 `寻人` / `阳宅` / `孕产` / `64-gua-yongfa` 相关条目**。
-- **高级版隔离（保留在 `main` 独享）**：不包含 `zonghe-yingyong-leixiang.md`、`64-gua-yongfa.md`、`liuqin-liushen-leixiang.md` 重构版、`两象定一象` 工作流及 `.xiangyi-scene` 渲染子区。
-- `README.md` & `docs/figures/hero-banner.png`：同步新版画册风 Hero 横幅，移除私有仓库与内部分支结构图说明，完整保留支付宝 / 微信 / Touch 'n Go 赞赏码。
+- `references/`：更新 `64-gua.md`、`bagua-leixiang.md`、`shier-dizhi-leixiang.md` 三份基础类象，表述更精炼、贴合现代日常场景。
+- `README.md` & `docs/figures/hero-banner.png`：同步新版画册风 Hero 横幅，补齐项目结构、精装 HTML 报告与离线 64 卦切片查询说明，标注 `v1.8.x` 为历史版本。
 - 版本同步 `2.0.14` → `2.0.15`（五处一致）。
 
 ## v2.0.14 (2026-12-21)
