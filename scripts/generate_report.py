@@ -2432,7 +2432,7 @@ h3 {{
   font-size: 15px;
 }}
 
-/* 8. 六神与象意画面 */
+/* 8. 六神兽提点 */
 .shou-list {{
   list-style: none;
   display: flex;
@@ -2450,67 +2450,6 @@ h3 {{
   color: var(--ink-2);
 }}
 .shou-list li strong {{ color: var(--brand); font-weight: 600; }}
-.xiangyi-scene {{
-  background: var(--card);
-  border: 1px solid var(--indigo-line);
-  border-top: 3px solid var(--indigo);
-  border-radius: 4px;
-  padding: 18px 22px;
-  box-shadow: 0 1px 4px rgba(44,76,99,0.05);
-}}
-.xiangyi-title {{
-  font-family: var(--serif);
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--indigo);
-  margin-bottom: 8px;
-  letter-spacing: 0.6px;
-}}
-.xiangyi-yanbian {{
-  font-family: var(--serif);
-  font-size: 13.5px;
-  color: var(--ink);
-  background: var(--indigo-bg);
-  border: 1px solid var(--indigo-line);
-  border-radius: 4px;
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  line-height: 1.85;
-}}
-.xiangyi-list {{
-  list-style: none;
-  counter-reset: xy;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}}
-.xiangyi-list li {{
-  counter-increment: xy;
-  position: relative;
-  padding: 8px 12px 8px 34px;
-  background: var(--surface);
-  border: 1px solid var(--line-soft);
-  border-radius: 6px;
-  font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--ink-2);
-}}
-.xiangyi-list li::before {{
-  content: counter(xy);
-  position: absolute;
-  left: 10px;
-  top: 9px;
-  width: 18px;
-  height: 18px;
-  line-height: 18px;
-  text-align: center;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  border: 1px solid var(--amber-line);
-  color: var(--amber);
-  font-size: 11px;
-  font-weight: 700;
-}}
 
 /* 应期条列化 */
 .yq-items {{
