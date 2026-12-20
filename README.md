@@ -120,43 +120,53 @@ Agent: [排盘 → 输出卦象 → 进入九步解卦]
 
 > 📐 流程图源文件：[`docs/figures/flowchart-ten-steps.mmd`](docs/figures/flowchart-ten-steps.mmd)（Mermaid 源）。
 
-HTML 报告使用内联 CSS，无需外部依赖。报告内含 **「旺相休囚死」** 板块（v1.8.0）：按能量从高到低展示五行之气在当前月令下的流转（如申月 → 金旺 水相 土休 火囚 木死）。
+HTML 报告采用**纯基础 CSS + 本机系统字体**（零外链 / 零外部字体），提供宣纸矿物设色排版、左侧粘性阅读导览、五行五色历表徽章与虚线镂空空亡、三栏一体卦盘（含离线 64 卦《周易》大象 / 卦辞 / 动爻爻辞参考）、8 列严格等高爻象表，以及 **「旺相休囚死」** 古籍注条与五色圆徽板块。
 
 ## 🧩 项目结构
 
-```
-├── SKILL.md               # Claude Code Skill 定义（十步解卦流程）
-├── README.md              # 本文件
-├── CHANGELOG.md           # 版本历史
-├── LICENSE                # 个人免费·商业授权
+```text
+├── SKILL.md                          # Agent Skill 定义（十步解卦流程 · 铁律与门禁）
+├── README.md                         # 本文件
+├── CHANGELOG.md                      # 版本历史
+├── LICENSE                           # 个人免费·商业授权
+├── docs/
+│   ├── entropy.md                    # 起卦熵源设计与三平台实现说明
+│   ├── figures/                      # 新版 Hero 横幅与十步流程图
+│   └── alipay.jpg / wechat.jpg / touch-n-go.jpg  # 赞赏收款码
 ├── scripts/
-│   ├── paipan.py          # 三币摇卦 + sxtwl 四柱 + 排盘
-│   ├── generate_report.py # HTML 报告生成器
-│   └── lunar_data.py      # 农历数据查找表（2026–2086）
+│   ├── paipan.py                     # 三币摇卦 + 立币/子时校验 + 排盘 + gua_plain 切片与 --lookup-gua
+│   ├── entropy.py                    # 分层物理熵源与健康检测（支持 --selftest）
+│   ├── generate_report.py            # 精装 HTML 报告生成器（--validate + 技术留痕折叠）
+│   ├── check_report_language.py      # HTML 可读区内部流程词复检
+│   ├── check_release_consistency.py  # 五处版本号一致性检查
+│   ├── test_gua_patterns.py          # 格局、立币、子时、熵源与孕产门禁回归测试
+│   └── lunar_data.py                 # 农历数据查找表（2026–2086）
 └── references/
-    ├── jie-gua-xiang-jie.md     # 解卦执行手册（核心）
-    ├── liuqin-liushen-leixiang.md # 六亲六神兽精细类象
-    ├── html-report-guide.md     # HTML 报告生成指南
-    ├── dong-bian-fa-ze.md       # 动变法则
-    ├── di-zhi-relations.md      # 地支关系（合冲刑害）
-    ├── bagua-leixiang.md        # 八卦万物类象
-    ├── shier-dizhi-leixiang.md  # 十二地支类象
-    ├── 64-gua.md                # 六十四卦八宫归属
-    ├── wuxing-shengke.md        # 五行生克
-    ├── te-shu-ge-ju.md          # 特殊格局
-    ├── fushi-riyue-guashen.md   # 伏神日月卦身
-    └── yingqi-faze.md           # 应期法则
+    ├── 64-gua-plain.json             # 离线 64 卦《周易》卦辞、大象、384 条爻辞与短释
+    ├── jie-gua-xiang-jie.md          # 解卦执行手册（核心）
+    ├── html-report-guide.md          # HTML 报告 Schema 与语言规范
+    ├── rule-index.md                 # TL-* 铁律与 PR-* 原则编号索引
+    ├── zishi-buzhan.md               # 子时不占历法考据
+    ├── 64-gua.md                     # 六十四卦八宫归属与精炼卦义
+    ├── bagua-leixiang.md             # 八卦万物类象（现代精炼版）
+    ├── shier-dizhi-leixiang.md       # 十二地支类象（现代精炼版）
+    ├── liuqin-liushen-leixiang.md    # 六亲六神兽精细类象
+    ├── dong-bian-fa-ze.md            # 动变法则
+    ├── di-zhi-relations.md           # 地支关系（合冲刑害）
+    ├── wuxing-shengke.md             # 五行生克
+    ├── te-shu-ge-ju.md               # 特殊格局
+    ├── fushi-riyue-guashen.md        # 伏神日月卦身
+    └── yingqi-faze.md                # 应期法则
 ```
 
 
 ## 🎨 特色
 
-- **自动排盘** — 三币摇卦法（每枚硬币落定正/反/立，出现立币即作废、隔日再占），sxtwl 双轨四柱，定卦 / 世应 / 六神兽 / 六亲 / 伏神全自动
+- **自动排盘** — 分层物理熵源三币摇卦（支持立币作废与完整子时 `23:00–00:59` 硬阻断，并内置孕产合规门禁），sxtwl 双轨四柱，定卦 / 世应 / 六神兽 / 六亲 / 伏神全自动
+- **离线 64 卦与省 token 切片** — 内置 `references/64-gua-plain.json`（64 卦 / 384 条爻辞）；`paipan.py` 自动写入 `gua_plain` 精简切片（约 `874 B`），并提供 `--lookup-gua` 按卦名精确查询，避免整表读入上下文
 - **严谨不敷衍** — 每一步有门禁、有强制输出、有检查点，不跳步、不合并
-- **可追溯** — 每条结论可回溯到具体分析步骤
-- **断后校验** — 第八步自动交叉验证，旺衰 / 动变 / 世应 / 应期逐条比对
-- **可交付** — HTML 报告排版美观，适合正式场景交付
-- **五行之气可视化** — 爻象详表下方「旺相休囚死」板块，一眼看清当月五行能量强弱流转
+- **可追溯与断后校验** — 第八步自动交叉验证，旺衰 / 动变 / 世应 / 应期逐条比对；内部留痕自动折叠
+- **精装可交付** — 纯基础 CSS + 本机系统字体（零外链），开箱即得宣纸矿物设色 HTML 报告与「旺相休囚死」五色能量面板
 
 ## ⚠️ 限制
 
@@ -222,7 +232,7 @@ python scripts\check_release_consistency.py
 - **v2.0.2** — 立币作废机制：三币摇卦每枚硬币落定正/反/立（单枚约 1/6000），任意一枚立起即整卦作废（退出码 3），提示用户次日 0 点后再来；新增铁律 17 与第零步作废分支；摇卦随机源改为时间随机（纳秒时钟 × 物理熵）。
 - **v2.0.1** — 维护界面与发布治理升级：保留全部硬规则强度，新增设计意图导读、铁律分组、关键铁律防错目的、规则编号索引、维护者速览、发布前检查清单和版本一致性检查脚本。
 
-### frv v1.8.x（当前）
+### frv v1.8.x（历史）
 
 - **v1.8.4** — 结构化应期分层：第六步强制加载 `yingqi-faze.md`；新增 `step6.layers.main/auxiliary/risk`，HTML 与 `--validate` 均按三层结构检查。
 - **v1.8.3** — 应期分层能力泛化：按本分支已支持 intent 检查主应期、辅助节点、风险窗口是否覆盖关键角色。
