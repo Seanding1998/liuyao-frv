@@ -116,7 +116,7 @@ Agent: [排盘 → 输出卦象 → 进入九步解卦]
 | 8 | 断后校验 | 交叉验证 + 16 条原则逐条检查 |
 | 9 | 生成 HTML 报告 | 可交付的网页版卦象报告 |
 
-![十步法执行流程](docs/figures/flowchart-ten-steps.png)
+![十步法执行流程](docs/figures/flowchart-ten-steps-v2.png)
 
 > 📐 流程图源文件：[`docs/figures/flowchart-ten-steps.mmd`](docs/figures/flowchart-ten-steps.mmd)（Mermaid 源）。
 
