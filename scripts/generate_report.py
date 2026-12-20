@@ -53,9 +53,68 @@ def pregnancy_block_message(question: str, intent: str) -> str:
 
 
 def render_text_with_emphasis(text: str) -> str:
-    """Escape text and render the report's tiny safe Markdown subset."""
+    """Escape text and render inline **bold** safely."""
     escaped = html.escape(str(text or ""))
     return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped, flags=re.S)
+
+
+def render_markdown_block(text: str) -> str:
+    """Safely render headings (##/###), bullet lists, numbered lists, and paragraphs."""
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    if not raw:
+        return ""
+    lines = raw.split("\n")
+    out = []
+    list_type = None  # "ul" | "ol" | None
+
+    def close_list():
+        nonlocal list_type
+        if list_type:
+            out.append(f"</{list_type}>")
+            list_type = None
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            close_list()
+            continue
+        m_h = re.match(r"^(#{2,4})\s+(.+)$", stripped)
+        if m_h:
+            close_list()
+            lvl = len(m_h.group(1))
+            tag = "h4" if lvl <= 3 else "h5"
+            out.append(f'<{tag} class="md-h">{render_text_with_emphasis(m_h.group(2).strip())}</{tag}>')
+            continue
+        m_ul = re.match(r"^[-*+]\s+(.+)$", stripped)
+        if m_ul:
+            if list_type != "ul":
+                close_list()
+                out.append('<ul class="md-list">')
+                list_type = "ul"
+            out.append(f"<li>{render_text_with_emphasis(m_ul.group(1))}</li>")
+            continue
+        m_ol = re.match(r"^(\d+)[.、]\s*(.+)$", stripped)
+        if m_ol and not re.match(r"^\d{4}年", stripped):
+            if list_type != "ol":
+                close_list()
+                out.append('<ol class="md-list">')
+                list_type = "ol"
+            out.append(f"<li>{render_text_with_emphasis(m_ol.group(2))}</li>")
+            continue
+        # Sub-bullet indented under numbered list item
+        if list_type == "ol" and re.match(r"^\s+[-*+]\s+", raw_line):
+            item_txt = re.sub(r"^\s+[-*+]\s+", "", raw_line).strip()
+            if out and out[-1].endswith("</li>"):
+                out[-1] = out[-1][:-5] + f'<div class="md-sub">{render_text_with_emphasis(item_txt)}</div></li>'
+            else:
+                out.append(f"<li>{render_text_with_emphasis(item_txt)}</li>")
+            continue
+        close_list()
+        out.append(f'<p>{render_text_with_emphasis(stripped)}</p>')
+
+    close_list()
+    return "\n".join(out)
 
 
 def normalize_layer_text(value) -> str:
@@ -679,14 +738,51 @@ def compute_zong_gua(ben_lines):
     return {"name": name, "lines": rev, "upper": uname, "lower": lname}
 
 
-def lines_to_fu_html(lines):
-    """将 [1,0,1,0,1,0] (上→下) 转为卦符 HTML"""
-    fu = [GUA_FU["阳"] if l else GUA_FU["阴"] for l in lines]
-    cls = [GUA_FU_CLASS["阳"] if l else GUA_FU_CLASS["阴"] for l in lines]
-    return "\n".join(
-        f'<span class="gua-line {cls[i]}">{fu[i]}</span>'
-        for i in range(6)
-    )
+def lines_to_fu_html(lines, mini: bool = False, dong_flags=None, changed_flags=None):
+    """将 [1,0,1,0,1,0] (上→下) 转为锐利等宽的纯 CSS 阴阳爻横条；
+    可选 dong_flags（本卦动爻标注 ○/×）与 changed_flags（变卦变出之爻高亮）。
+    """
+    wrap_cls = "gua-bar mini" if mini else "gua-bar"
+    out = []
+    for i, l in enumerate(lines):
+        is_dong = bool(dong_flags[i]) if dong_flags else False
+        is_chg = bool(changed_flags[i]) if changed_flags else False
+        if l:
+            bar_cls = f'{wrap_cls} bar-yang{" bar-dong" if is_dong else ""}{" bar-changed" if is_chg else ""}'
+            bar_html = f'<span class="{bar_cls}"></span>'
+        else:
+            bar_cls = f'{wrap_cls} bar-yin{" bar-dong" if is_dong else ""}{" bar-changed" if is_chg else ""}'
+            bar_html = f'<span class="{bar_cls}"><i></i><i></i></span>'
+        if dong_flags is not None:
+            if is_dong:
+                mark = "○" if l else "×"
+                tip = "老阳发动" if l else "老阴发动"
+                out.append(f'<div class="gua-bar-row"><span class="gua-dong-mark empty"></span>{bar_html}<span class="gua-dong-mark" title="{tip}">{mark}</span></div>')
+            else:
+                out.append(f'<div class="gua-bar-row"><span class="gua-dong-mark empty"></span>{bar_html}<span class="gua-dong-mark empty"></span></div>')
+        elif changed_flags is not None:
+            if is_chg:
+                out.append(f'<div class="gua-bar-row"><span class="gua-dong-mark empty"></span>{bar_html}<span class="gua-chg-mark" title="变出之爻">·</span></div>')
+            else:
+                out.append(f'<div class="gua-bar-row"><span class="gua-dong-mark empty"></span>{bar_html}<span class="gua-dong-mark empty"></span></div>')
+        else:
+            out.append(f'<div class="gua-bar-row">{bar_html}</div>')
+    return "".join(out)
+
+
+def single_line_bar_html(yin_yang: str, grey: bool = False, dong: bool = False) -> str:
+    """单个阴阳爻的纯 CSS 迷你横条（统一墨色，消除冷暖色差错觉）"""
+    is_yang = (yin_yang == "阳")
+    extra = " bar-muted" if grey else (" bar-dong" if dong else "")
+    if is_yang:
+        return f'<span class="yao-bar bar-yang{extra}" title="阳爻"></span>'
+    return f'<span class="yao-bar bar-yin{extra}" title="阴爻"><i></i><i></i></span>'
+
+
+def trigram_pair_html(upper: str, lower: str) -> str:
+    su = TRIGRAM_SYMBOL.get(upper, "")
+    sl = TRIGRAM_SYMBOL.get(lower, "")
+    return f'<span class="tri-chip">上{upper} {su}</span><span class="tri-sep">·</span><span class="tri-chip">下{lower} {sl}</span>' 
 
 
 # ── 地支→五行映射 ──────────────────────────────────────────
@@ -701,16 +797,37 @@ def di_zhi_to_wuxing(dz: str) -> str:
     return DI_ZHI_WUXING.get(dz, "?")
 
 
-def build_gua_panels(ben_lines, yao_list, bian_gua_name, ben_gua_name=None):
-    """构建三栏卦象面板 + 错卦综卦切换 HTML。
-    ben_gua_name: JSON meta 中的 ben_gua，用于面板显示（与标题/信息条保持一致）"""
+def _build_gua_card_text_html(gua_name: str, gua_plain_db: dict) -> str:
+    info = (gua_plain_db or {}).get(str(gua_name or "").strip())
+    if not info:
+        return ""
+    kw = html.escape(info.get("keywords", ""))
+    plain = html.escape(info.get("plain", ""))
+    da_xiang = html.escape(info.get("da_xiang", ""))
+    gua_ci = html.escape(info.get("gua_ci", ""))
+    classics = []
+    if da_xiang:
+        classics.append(f'<div class="gua-classic-line"><span class="gua-classic-src">大象</span>{da_xiang}</div>')
+    if gua_ci:
+        classics.append(f'<div class="gua-classic-line"><span class="gua-classic-src">卦辞</span>{gua_ci}</div>')
+    classic_html = f'<div class="gua-card-classics">{"".join(classics)}</div>' if classics else ""
+    return (
+        '<div class="gua-card-text">'
+        + (f'<div class="gua-card-kw">{kw}</div>' if kw else "")
+        + (f'<div class="gua-card-plain">{plain}</div>' if plain else "")
+        + classic_html
+        + '</div>'
+    )
+
+
+def build_gua_panels(ben_lines, yao_list, bian_gua_name, ben_gua_name=None, gua_plain_db=None):
+    """构建三栏一体式卦象面板（图 · 名 · 象 · 辞 · 释）+ 动爻爻辞条 + 错综切换 HTML。"""
     has_dong = any(y.get("dong", False) for y in yao_list)
     bian_lines = compute_bian_lines(ben_lines, yao_list)
     hu_gua = compute_hu_gua(ben_lines)
     cuo_gua = compute_cuo_gua(ben_lines)
     zong_gua = compute_zong_gua(ben_lines)
 
-    # 重新计算变卦名（从阴阳线推算，确保准确）
     computed_bian_name = ""
     if has_dong:
         lname = get_trigram((bian_lines[0], bian_lines[1], bian_lines[2]))
@@ -719,62 +836,95 @@ def build_gua_panels(ben_lines, yao_list, bian_gua_name, ben_gua_name=None):
     else:
         computed_bian_name = "静卦（无变卦）"
 
-    # 本卦名从 ben_lines 计算
     ben_lname = get_trigram((ben_lines[0], ben_lines[1], ben_lines[2]))
     ben_uname = get_trigram((ben_lines[3], ben_lines[4], ben_lines[5]))
     ben_name_from_lines = get_gua_name(ben_uname, ben_lname)
+    final_ben_name = ben_gua_name or ben_name_from_lines
 
-    parts = []
-    # 三栏主面板
-    parts.append('<div class="gua-panels">')
+    sorted_for_dong = sorted(yao_list, key=lambda y: y["pos"])
+    dong_flags_top_down = list(reversed([bool(y.get("dong", False)) for y in sorted_for_dong]))
+
+    parts = ['<div class="gua-panels">']
 
     # 本卦
     parts.append('<div class="gua-panel main">')
-    parts.append(f'<div class="gua-panel-title">本卦</div>')
-    parts.append(f'<div class="gua-panel-name">{ben_gua_name or ben_name_from_lines}</div>')
-    parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(ben_lines)))}</div>')
-    parts.append(f'<div class="gua-panel-trigram">{TRIGRAM_SYMBOL.get(ben_uname,"")}{TRIGRAM_SYMBOL.get(ben_lname,"")}</div>')
+    parts.append('<div class="gua-panel-title">本卦</div>')
+    parts.append(f'<div class="gua-panel-name">{final_ben_name}</div>')
+    parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(ben_lines)), dong_flags=dong_flags_top_down if has_dong else None)}</div>')
+    parts.append(f'<div class="gua-trigram-wrap"><div class="gua-panel-trigram">{trigram_pair_html(ben_uname, ben_lname)}</div></div>')
+    parts.append(_build_gua_card_text_html(final_ben_name, gua_plain_db))
     parts.append('</div>')
 
     # 互卦
-    parts.append('<div class="gua-panel main">')
-    parts.append(f'<div class="gua-panel-title">互卦</div>')
+    parts.append('<div class="gua-panel main is-hu">')
+    parts.append('<div class="gua-panel-title">互卦</div>')
     parts.append(f'<div class="gua-panel-name">{hu_gua["name"]}</div>')
     parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(hu_gua["lines"])))}</div>')
-    parts.append(f'<div class="gua-panel-trigram">{TRIGRAM_SYMBOL.get(hu_gua["upper"],"")}{TRIGRAM_SYMBOL.get(hu_gua["lower"],"")}</div>')
+    parts.append(f'<div class="gua-trigram-wrap"><div class="gua-panel-trigram">{trigram_pair_html(hu_gua["upper"], hu_gua["lower"])}</div></div>')
+    parts.append(_build_gua_card_text_html(hu_gua["name"], gua_plain_db))
     parts.append('</div>')
 
     # 变卦
-    parts.append('<div class="gua-panel main">')
-    parts.append(f'<div class="gua-panel-title">变卦</div>')
+    parts.append('<div class="gua-panel main is-bian">')
+    parts.append('<div class="gua-panel-title">变卦</div>')
     parts.append(f'<div class="gua-panel-name">{computed_bian_name}</div>')
-    parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(bian_lines)))}</div>')
+    parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(bian_lines)), changed_flags=dong_flags_top_down if has_dong else None)}</div>')
     if has_dong:
         bl = get_trigram((bian_lines[0], bian_lines[1], bian_lines[2]))
         bu = get_trigram((bian_lines[3], bian_lines[4], bian_lines[5]))
-        parts.append(f'<div class="gua-panel-trigram">{TRIGRAM_SYMBOL.get(bu,"")}{TRIGRAM_SYMBOL.get(bl,"")}</div>')
+        parts.append(f'<div class="gua-trigram-wrap"><div class="gua-panel-trigram">{trigram_pair_html(bu, bl)}</div></div>')
+        parts.append(_build_gua_card_text_html(computed_bian_name, gua_plain_db))
     parts.append('</div>')
 
     parts.append('</div>')  # end gua-panels
 
-    # 切换按钮（一键同时展示错卦/综卦）
+    # 动爻爻辞条（仅动卦且本地数据含对应爻辞时显示）
+    ben_info = (gua_plain_db or {}).get(str(final_ben_name).strip()) or {}
+    yao_ci_map = ben_info.get("yao_ci") if isinstance(ben_info.get("yao_ci"), dict) else {}
+    dyc_items = []
+    for y in sorted_for_dong:
+        if not y.get("dong"):
+            continue
+        ci = yao_ci_map.get(str(y["pos"]))
+        if not isinstance(ci, dict):
+            continue
+        mark = "○" if y.get("ben_yin_yang") == "阳" else "×"
+        lbl = html.escape(ci.get("label", f"第{y['pos']}爻"))
+        txt = html.escape(ci.get("text", ""))
+        pln = html.escape(ci.get("plain", ""))
+        dyc_items.append(
+            f'<li><span class="dyc-pos">{lbl}（{mark}）</span>'
+            f'<span class="dyc-text">{txt}</span>'
+            + (f'<span class="dyc-plain">— {pln}</span>' if pln else "")
+            + '</li>'
+        )
+    if dyc_items:
+        parts.append(
+            '<div class="dong-yaoci-box">'
+            f'<div class="dong-yaoci-head">《{html.escape(final_ben_name)}》动爻爻辞参考</div>'
+            f'<ul class="dong-yaoci-list">{"".join(dyc_items)}</ul>'
+            '</div>'
+        )
+
+    if has_dong:
+        parts.append('<p class="gua-legend">注：本卦 ○ 为老阳发动，× 为老阴发动；变卦金条为对应变出之爻。《周易》卦爻辞仅助理解画面与处事心态，具体吉凶仍以六爻用神旺衰、动变与世应为准。</p>')
+
     parts.append('<div class="gua-toggle-bar">')
-    parts.append(f'<button class="gua-toggle-btn" id="btn-cuozong" onclick="toggleCuoZong()">▸ 显示错卦 / 综卦</button>')
+    parts.append('<button class="gua-toggle-btn" id="btn-cuozong" onclick="toggleCuoZong()">▸ 显示错卦 / 综卦</button>')
     parts.append('</div>')
 
-    # 错卦+综卦面板（默认隐藏，并排展示）
     parts.append('<div class="gua-panels" id="cuozong-gua-panel" style="display:none;">')
     parts.append('<div class="gua-panel extra">')
-    parts.append(f'<div class="gua-panel-title">错卦</div>')
+    parts.append('<div class="gua-panel-title">错卦</div>')
     parts.append(f'<div class="gua-panel-name">{cuo_gua["name"]}</div>')
     parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(cuo_gua["lines"])))}</div>')
-    parts.append(f'<div class="gua-panel-trigram">{TRIGRAM_SYMBOL.get(cuo_gua["upper"],"")}{TRIGRAM_SYMBOL.get(cuo_gua["lower"],"")}</div>')
+    parts.append(f'<div class="gua-trigram-wrap"><div class="gua-panel-trigram">{trigram_pair_html(cuo_gua["upper"], cuo_gua["lower"])}</div></div>')
     parts.append('</div>')
     parts.append('<div class="gua-panel extra">')
-    parts.append(f'<div class="gua-panel-title">综卦</div>')
+    parts.append('<div class="gua-panel-title">综卦</div>')
     parts.append(f'<div class="gua-panel-name">{zong_gua["name"]}</div>')
     parts.append(f'<div class="gua-panel-fu">{lines_to_fu_html(list(reversed(zong_gua["lines"])))}</div>')
-    parts.append(f'<div class="gua-panel-trigram">{TRIGRAM_SYMBOL.get(zong_gua["upper"],"")}{TRIGRAM_SYMBOL.get(zong_gua["lower"],"")}</div>')
+    parts.append(f'<div class="gua-trigram-wrap"><div class="gua-panel-trigram">{trigram_pair_html(zong_gua["upper"], zong_gua["lower"])}</div></div>')
     parts.append('</div>')
     parts.append('</div>')
 
@@ -789,187 +939,1795 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>六爻卦象报告 — {ben_gua}变{bian_gua}</title>
 <style>
+:root {{
+  --desk: #e5ded0;
+  --bg: #efe9dc;
+  --folio: #fdfaf5;
+  --surface: #f4eee2;
+  --card: #fffdf9;
+  --ink: #241b14;
+  --ink-2: #46382b;
+  --muted: #5d4d3e;
+  --line: #d4c6b2;
+  --line-soft: #e5dac7;
+  --brand: #4e2f1e;
+  --accent: #9a6929;
+  --accent-soft: #f6ecd7;
+  --indigo: #2c4c63;
+  --indigo-bg: #edf2f5;
+  --indigo-line: #becfd9;
+  --plum: #69435a;
+  --plum-bg: #f5eff3;
+  --plum-line: #d4becb;
+  --cinnabar: #97342b;
+  --cinnabar-bg: #f9ece9;
+  --cinnabar-line: #dfb4ad;
+  --sage: #2e5c45;
+  --sage-bg: #e9f2ec;
+  --sage-line: #b4cec0;
+  --amber: #825419;
+  --amber-bg: #f8eedc;
+  --amber-line: #dcc08f;
+  /* 纯系统基础字体栈：零外部 CDN、零网络依赖，Windows/macOS 离线即出质感 */
+  --serif: "Songti SC", "STZhongsong", "STSong", "Yu Mincho", "NSimSun", "SimSun", Georgia, serif;
+  --kai: "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB", "BiauKai", serif;
+  --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}}
+
 * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+::selection {{ background: #e6d5b8; color: #271f18; }}
 body {{
-  font-family: "Noto Serif SC", "Source Han Serif SC", "SimSun", "宋体", serif;
-  background: #f5f0e8; color: #3a3226; line-height: 1.8;
+  font-family: var(--sans);
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(44,76,99,0.065) 0%, transparent 46%),
+    radial-gradient(ellipse at 85% 6%, rgba(154,105,41,0.075) 0%, transparent 44%),
+    radial-gradient(ellipse at 50% 0%, #f5efe4 0%, #ebe3d3 64%, #e2d8c5 100%);
+  color: var(--ink);
+  line-height: 1.78;
+  font-size: 14.5px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums;
 }}
-.container {{ max-width: 860px; margin: 0 auto; padding: 40px 24px 60px; }}
 
-/* 标题区 */
-.report-header {{ text-align: center; padding: 32px 0 24px; border-bottom: 2px solid #8b7355; margin-bottom: 32px; }}
-.report-header .author {{ font-size: 13px; color: #8a6d1a; font-weight: bold; margin-bottom: 14px; }}
-.report-header h1 {{ font-size: 28px; color: #5c3d2e; letter-spacing: 4px; margin-bottom: 8px; }}
-.edition-badge {{ display: inline-block; padding: 2px 14px; border-radius: 12px; font-size: 12px; font-weight: bold; margin-bottom: 10px; }}
-.edition-badge.pro {{ background: #fff3cd; color: #8a6d1a; border: 1px solid #d4b84a; }}
-.edition-badge.free {{ background: #e8e8e8; color: #555; border: 1px solid #bbb; }}
-.report-header .subtitle {{ font-size: 18px; color: #8b7355; }}
-.report-header .question {{ font-size: 15px; color: #6b5a4e; margin-top: 12px; }}
-.report-header .date {{ font-size: 13px; color: #9e8b7a; margin-top: 4px; }}
-
-/* 信息条 */
-.info-bar {{ display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 32px; }}
-.info-item {{ background: #fff; border: 1px solid #d4c5b2; border-radius: 6px; padding: 8px 16px; }}
-.info-item .label {{ font-size: 12px; color: #000; font-weight: bold; display: block; }}
-.info-item .value {{ font-size: 16px; color: #000; font-weight: bold; }}
-.info-item.kong-item .value {{ color: #c62828; }}
-
-/* ── 卦象面板 ── */
-.gua-panels {{ display: flex; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; justify-content: center; }}
-.gua-panel {{ 
-  flex: 1; min-width: 130px; max-width: 180px;
-  background: #fff; border: 1px solid #d4c5b2; border-radius: 8px;
-  padding: 14px 10px; text-align: center;
-  transition: box-shadow 0.2s;
+/* 页面双栏骨架（桌面端左侧粘性导览 + 右侧精装纸页） */
+.page-layout {{
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 36px 24px 68px;
+  display: grid;
+  grid-template-columns: 212px minmax(0, 840px);
+  gap: 28px;
+  align-items: start;
+  justify-content: center;
 }}
-.gua-panel:hover {{ box-shadow: 0 2px 12px rgba(0,0,0,0.08); }}
-.gua-panel.main {{ border-top: 3px solid #8b7355; }}
-.gua-panel.extra {{ border-top: 3px solid #c49a3c; }}
-.gua-panel-title {{ font-size: 12px; color: #9e8b7a; margin-bottom: 4px; letter-spacing: 1px; }}
-.gua-panel-name {{ font-size: 15px; font-weight: bold; color: #5c3d2e; margin-bottom: 8px; letter-spacing: 1px; }}
-.gua-panel-fu {{ display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 10px; }}
-.gua-line {{ 
-  font-family: "SimSun", "KaiTi", "Microsoft YaHei", serif;
-  font-size: 14px; letter-spacing: 0; line-height: 1.2;
+.container {{
+  width: 100%;
+  max-width: 840px;
+  padding: 40px 44px 48px;
+  margin: 0;
+  background: var(--folio);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--indigo);
+  border-radius: 4px;
+  box-shadow:
+    0 1px 2px rgba(39,31,24,0.05),
+    0 12px 34px rgba(44,52,60,0.08),
+    inset 0 0 0 1px rgba(255,255,255,0.72);
 }}
-.fu-yang {{ color: #a07860; }}
-.fu-yin {{ color: #6e8a90; }}
-.gua-panel-trigram {{ font-size: 20px; color: #8b7355; letter-spacing: 2px; }}
-.gua-panel-note {{ font-size: 12px; color: #9e8b7a; margin-top: 10px; line-height: 1.6; text-align: left; }}
+@media (max-width: 680px) {{
+  .container {{ padding: 26px 20px 36px; }}
+}}
 
-/* 切换按钮 */
-.gua-toggle-bar {{ display: flex; gap: 10px; justify-content: center; margin: 12px 0 32px; flex-wrap: wrap; }}
+/* 左侧粘性阅读导览 */
+.toc-rail {{
+  position: sticky;
+  top: 28px;
+  background: rgba(252,250,245,0.96);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--indigo);
+  border-radius: 4px;
+  padding: 18px 12px 16px;
+  box-shadow: 0 3px 14px rgba(36,52,66,0.06);
+}}
+.toc-head {{
+  font-family: var(--serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--indigo);
+  letter-spacing: 2.4px;
+  padding: 0 8px;
+  margin-bottom: 6px;
+}}
+.toc-tip {{
+  font-family: var(--serif);
+  font-size: 12px;
+  color: #4f4438;
+  line-height: 1.6;
+  padding: 0 8px 11px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 10px;
+}}
+.toc-tip strong {{
+  color: var(--cinnabar);
+  font-weight: 700;
+}}
+.toc-group-label {{
+  font-family: var(--serif);
+  font-size: 11.5px;
+  color: var(--indigo);
+  letter-spacing: 1.8px;
+  padding: 10px 8px 3px;
+  font-weight: 700;
+}}
+.toc-list {{
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}}
+.toc-link {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  border-left: 2px solid transparent;
+  font-family: var(--serif);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}}
+.toc-link:hover {{
+  background: var(--indigo-bg);
+  color: var(--indigo);
+}}
+.toc-link.active {{
+  background: var(--indigo-bg);
+  color: var(--indigo);
+  font-weight: 700;
+  border-left-color: var(--indigo);
+}}
+.toc-key-tag {{
+  font-family: var(--serif);
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: #f8ebe8;
+  border: 1px solid #d59d94;
+  color: var(--cinnabar);
+  font-weight: 700;
+  flex-shrink: 0;
+}}
+.h2-key-pill {{
+  font-family: var(--serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-indent: 1px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  background: #f8ebe8;
+  border: 1px solid #d59d94;
+  color: var(--cinnabar);
+  line-height: 1.3;
+  margin-left: auto;
+}}
+section[id], details[id] {{
+  scroll-margin-top: 20px;
+}}
+h2[id] {{
+  scroll-margin-top: 20px;
+}}
+
+/* 窄屏回退为顶部可折叠导览条 */
+.toc-mobile {{
+  display: none;
+  margin-bottom: 18px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}}
+.toc-mobile > summary {{
+  cursor: pointer;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--brand);
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}}
+.toc-mobile > summary::-webkit-details-marker {{ display: none; }}
+.toc-mobile > summary::after {{ content: "展开 ▾"; font-weight: 400; color: var(--muted); font-size: 12px; }}
+.toc-mobile[open] > summary {{ border-bottom: 1px solid var(--line-soft); }}
+.toc-mobile[open] > summary::after {{ content: "收起 ▴"; }}
+.toc-mobile-body {{
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.toc-mobile-body a {{
+  font-size: 12px;
+  color: var(--ink-2);
+  text-decoration: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+}}
+.toc-mobile-body a.is-key {{
+  background: var(--amber-bg);
+  border-color: var(--amber-line);
+  color: var(--amber);
+  font-weight: 600;
+}}
+
+@media (max-width: 1060px) {{
+  .page-layout {{
+    display: block;
+    max-width: 860px;
+    padding: 20px 18px 56px;
+  }}
+  .toc-rail {{ display: none; }}
+  .toc-mobile {{ display: block; }}
+}}
+
+html {{ scroll-behavior: smooth; }}
+
+/* 1. 标题区（保留顶部作者联系方式，精致书笺双线排头） */
+.report-header {{
+  text-align: center;
+  padding: 10px 16px 26px;
+  border-bottom: 3px double var(--line);
+  margin-bottom: 24px;
+}}
+/* 笺头作者铭牌（保留顶部推广位，印章式精致排版） */
+.author-masthead {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 18px;
+  padding: 9px 18px;
+  margin: -10px -16px 24px;
+  background: linear-gradient(180deg, #f3f6f8 0%, #eaeff3 100%);
+  border-bottom: 1px solid var(--indigo-line);
+  border-radius: 3px 3px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}}
+.author-item {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}}
+.author-k {{
+  font-family: var(--serif);
+  font-size: 12px;
+  color: var(--indigo);
+  letter-spacing: 1px;
+  font-weight: 700;
+}}
+.author-v {{
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: 0.35px;
+}}
+.author-v.is-name {{
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+}}
+.author-v a {{
+  color: var(--brand);
+  text-decoration: none;
+  border-bottom: 1px dotted transparent;
+  transition: color 0.15s, border-color 0.15s;
+}}
+.author-v a:hover {{
+  color: var(--cinnabar);
+  border-bottom-color: var(--cinnabar-line);
+}}
+.author-sep {{
+  width: 1px;
+  height: 12px;
+  background: var(--line);
+}}
+@media (max-width: 600px) {{
+  .author-sep {{ display: none; }}
+  .author-masthead {{ gap: 6px 14px; padding: 10px 12px; }}
+}}
+.report-header h1 {{
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 10px;
+  text-indent: 10px;
+  margin-bottom: 12px;
+}}
+.edition-badge {{
+  display: inline-block;
+  padding: 2px 14px;
+  border-radius: 2px;
+  font-family: var(--serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  margin-bottom: 16px;
+}}
+.edition-badge.pro {{ background: var(--accent-soft); color: var(--amber); border: 1px solid var(--amber-line); }}
+.edition-badge.free {{ background: #efece6; color: var(--ink-2); border: 1px solid var(--line); }}
+.report-header .subtitle {{
+  font-family: var(--kai);
+  font-size: 21px;
+  color: var(--ink);
+  letter-spacing: 2px;
+  margin-bottom: 12px;
+}}
+/* 卦牌内置《周易》卦辞 / 大象 / 通俗白话（默认展示，三栏等高） */
+.gua-panels {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}}
+#cuozong-gua-panel {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 290px));
+  justify-content: center;
+  gap: 14px;
+  margin-top: 12px;
+}}
+@media (max-width: 720px) {{
+  .gua-panels {{ grid-template-columns: 1fr; }}
+  #cuozong-gua-panel {{ grid-template-columns: 1fr; }}
+  .gua-card-classics {{ min-height: 0; }}
+}}
+.gua-panel {{
+  min-width: 0;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 18px 16px 16px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(39,31,24,0.04), inset 0 1px 0 rgba(255,255,255,0.85);
+}}
+.gua-card-text {{
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line-soft);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}}
+.gua-card-kw {{
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 1px;
+  text-align: center;
+}}
+.gua-panel.is-hu .gua-card-kw {{ color: var(--indigo); }}
+.gua-panel.is-bian .gua-card-kw {{ color: var(--amber); }}
+.gua-card-plain {{
+  font-family: var(--serif);
+  font-size: 13px;
+  color: #362c22;
+  line-height: 1.68;
+  text-align: left;
+  flex: 1;
+  padding-bottom: 4px;
+}}
+.gua-card-classics {{
+  padding-top: 10px;
+  min-height: 104px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 0 0 auto;
+}}
+.gua-classic-line {{
+  font-family: var(--kai);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink);
+}}
+.gua-classic-src {{
+  font-family: var(--serif);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--indigo);
+  margin-right: 5px;
+  padding: 0 5px;
+  border: 1px solid var(--indigo-line);
+  border-radius: 2px;
+  background: var(--indigo-bg);
+  vertical-align: 1px;
+}}
+/* 动爻爻辞条 */
+.dong-yaoci-box {{
+  margin-top: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 4px 4px 0;
+  padding: 12px 16px;
+}}
+.dong-yaoci-head {{
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 0.8px;
+  margin-bottom: 6px;
+}}
+.dong-yaoci-list {{
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}}
+.dong-yaoci-list li {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  font-size: 13px;
+  line-height: 1.65;
+}}
+.dyc-pos {{
+  font-family: var(--serif);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cinnabar);
+  background: var(--cinnabar-bg);
+  border: 1px solid var(--cinnabar-line);
+  border-radius: 2px;
+  padding: 0 7px;
+  flex-shrink: 0;
+}}
+.dyc-text {{
+  font-family: var(--kai);
+  font-size: 14.5px;
+  color: var(--ink);
+  font-weight: 700;
+}}
+.dyc-plain {{
+  font-family: var(--serif);
+  font-size: 13px;
+  color: #3f3328;
+}}
+.gua-trigram-wrap {{
+  display: flex;
+  justify-content: center;
+}}
+.gua-plain-wrap {{
+  max-width: 640px;
+  margin: 0 auto 14px;
+}}
+.gua-plain-pair {{
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px;
+}}
+.gua-plain-pair.single {{ max-width: 340px; margin: 0 auto; }}
+.gua-plain-card {{
+  flex: 1;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 9px 14px 10px;
+  text-align: center;
+}}
+.gua-plain-card.is-bian {{
+  background: #f8f4ec;
+  border-color: var(--amber-line);
+}}
+.gua-plain-tag {{
+  font-size: 11px;
+  color: var(--brand);
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  margin-bottom: 3px;
+}}
+.gua-plain-card.is-bian .gua-plain-tag {{ color: var(--amber); }}
+.gua-plain-kw {{
+  font-family: var(--serif);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: 0.6px;
+  margin-bottom: 2px;
+}}
+.gua-plain-desc {{
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}}
+.gua-plain-arrow {{
+  display: flex;
+  align-items: center;
+  color: var(--accent);
+  font-size: 16px;
+  font-weight: 700;
+  flex-shrink: 0;
+}}
+.gua-plain-details {{
+  margin-top: 7px;
+  text-align: center;
+}}
+.gua-plain-details > summary {{
+  display: inline-block;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+  list-style: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}}
+.gua-plain-details > summary::-webkit-details-marker {{ display: none; }}
+.gua-plain-details > summary:hover {{
+  color: var(--brand);
+  background: var(--surface);
+  border-color: var(--line-soft);
+}}
+.gua-plain-details[open] > summary {{
+  color: var(--brand);
+  margin-bottom: 8px;
+}}
+.gua-plain-classics {{
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  padding: 11px 16px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}}
+.gua-plain-classics.single {{ grid-template-columns: 1fr; }}
+.classic-item {{
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}}
+.classic-item .classic-name {{
+  font-family: var(--serif);
+  font-weight: 700;
+  color: var(--brand);
+  font-size: 12.5px;
+  margin-bottom: 3px;
+}}
+.classic-item .classic-line {{
+  font-family: var(--kai);
+  font-size: 13.5px;
+  color: var(--ink);
+}}
+.classic-item .classic-src {{
+  font-size: 11px;
+  color: var(--muted);
+  margin-right: 4px;
+}}
+.classic-boundary {{
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px dashed var(--line-soft);
+  padding-top: 6px;
+  text-align: center;
+}}
+@media (max-width: 640px) {{
+  .gua-plain-pair {{ flex-direction: column; gap: 6px; }}
+  .gua-plain-arrow {{ justify-content: center; transform: rotate(90deg); height: 14px; }}
+  .gua-plain-classics {{ grid-template-columns: 1fr; gap: 10px; }}
+}}
+.report-header .question {{
+  display: inline-block;
+  max-width: 100%;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--indigo);
+  background: var(--indigo-bg);
+  border: 1px solid var(--indigo-line);
+  border-radius: 3px;
+  padding: 8px 22px;
+  margin-top: 4px;
+  letter-spacing: 0.45px;
+}}
+.report-header .date {{
+  font-family: var(--serif);
+  font-size: 13px;
+  font-weight: 600;
+  color: #5c4b3a;
+  margin-top: 14px;
+  letter-spacing: 0.9px;
+}}
+
+/* 2. 排盘历表栏（一体化古籍横栏，替代分散卡片与粉框） */
+.info-bar {{
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  margin-bottom: 28px;
+  background: linear-gradient(180deg, #faf6ee 0%, #f3ede0 100%);
+  border-top: 1px solid var(--indigo-line);
+  border-bottom: 1px solid var(--indigo-line);
+  padding: 12px 6px;
+}}
+@media (max-width: 700px) {{
+  .info-bar {{ flex-wrap: wrap; padding: 10px 8px; gap: 8px 0; }}
+  .info-bar .info-item.ganzhi-item {{
+    flex: 1 1 100%;
+    min-width: 0;
+    border-right: none;
+    border-bottom: 1px solid var(--line-soft);
+    padding-bottom: 10px;
+    margin-bottom: 2px;
+  }}
+  .info-bar .info-item {{ flex: 1 1 25%; }}
+}}
+.info-item {{
+  flex: 1;
+  min-width: 74px;
+  padding: 2px 10px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border-right: 1px solid #e0d4c2;
+}}
+.info-item:last-child {{
+  border-right: none;
+}}
+.info-item.ganzhi-item {{
+  flex: 3.7;
+  padding: 2px 22px;
+  min-width: 336px;
+}}
+.info-item .label {{
+  width: 100%;
+  text-align: center;
+  font-family: var(--serif);
+  font-size: 12px;
+  color: #5b4938;
+  font-weight: 700;
+  letter-spacing: 2.2px;
+  text-indent: 2.2px;
+  display: block;
+  margin-bottom: 6px;
+}}
+.info-item .value {{
+  font-family: var(--serif);
+  font-size: 19px;
+  color: var(--brand);
+  font-weight: 700;
+  letter-spacing: 1px;
+  line-height: 1.25;
+  white-space: nowrap;
+}}
+.info-item.kong-item .value {{
+  color: var(--cinnabar);
+  letter-spacing: 2px;
+  text-indent: 2px;
+}}
+.info-item.kong-item .label {{
+  color: #5b4938;
+}}
+/* 干支五行五色微印（与「旺相休囚死」同源：木青/火红/土黄/金白/水黑） */
+.wx-chip {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.2);
+}}
+.wx-chip.lg {{
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+}}
+.wx-chip.bg-mu   {{ background: #3d6b4f; }}
+.wx-chip.bg-huo  {{ background: #9c4339; }}
+.wx-chip.bg-tu   {{ background: #a47c32; }}
+.wx-chip.bg-jin  {{ background: #8c867c; color: #ffffff; }}
+.wx-chip.bg-shui {{ background: #23282d; }}
+
+/* 空亡：虚线镂空徽章（实块为实、虚框为空，小白一眼懂） */
+.kong-chip-row {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}}
+.wx-chip.is-kong {{
+  width: 27px;
+  height: 27px;
+  font-size: 15px;
+  background: rgba(255,253,249,0.55);
+  border: 1.5px dashed #a89985;
+  box-shadow: none;
+}}
+.wx-chip.is-kong.bg-mu   {{ color: #3d6b4f; border-color: #6b9178; }}
+.wx-chip.is-kong.bg-huo  {{ color: #9c4339; border-color: #c27d74; }}
+.wx-chip.is-kong.bg-tu   {{ color: #8c6a23; border-color: #bfa065; }}
+.wx-chip.is-kong.bg-jin  {{ color: #6a645b; border-color: #a39d94; }}
+.wx-chip.is-kong.bg-shui {{ color: #23282d; border-color: #6c737a; }}
+
+.gz-strip {{
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  white-space: nowrap;
+}}
+.gz-pillar {{
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}}
+.gz-unit {{
+  font-family: var(--serif);
+  font-size: 12px;
+  font-weight: 700;
+  color: #5b4938;
+  margin-left: 1px;
+  line-height: 1;
+}}
+
+/* 通用章节标题 */
+h2 {{
+  font-family: var(--serif);
+  font-size: 19.5px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 38px 0 15px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}}
+h2::before {{
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 16px;
+  background: var(--cinnabar);
+  border-radius: 1px;
+  flex-shrink: 0;
+}}
+#sec-panels::before, #sec-yao::before, #sec-wxs h2::before {{ background: var(--brand); }}
+#sec-yongshen::before, #sec-chain h2::before, #sec-shiying::before {{ background: var(--indigo); }}
+#sec-dongbian::before, #sec-patterns h2::before {{ background: var(--accent); }}
+#sec-shensha h2::before {{ background: var(--plum); }}
+h3 {{
+  font-family: var(--serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--brand);
+  margin: 14px 0 8px;
+}}
+.section-intro {{
+  font-family: var(--serif);
+  color: #463a2f;
+  font-size: 13px;
+  line-height: 1.75;
+  letter-spacing: 0.25px;
+  margin: -4px 0 14px;
+  padding: 7px 14px;
+  background: var(--surface);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 4px 4px 0;
+}}
+
+/* 3. 卦象面板（纯 CSS 等宽阴阳爻） */
+.gua-panels {{
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}}
+.gua-panel {{
+  flex: 1;
+  min-width: 156px;
+  max-width: 220px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 18px 14px 16px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(39,31,24,0.04), inset 0 1px 0 rgba(255,255,255,0.85);
+}}
+.gua-panel.main {{ border-top: 3px solid var(--brand); }}
+.gua-panel.main.is-hu {{ border-top: 3px solid var(--indigo); background: linear-gradient(180deg, #f8fafc 0%, #fffdf9 42%); }}
+.gua-panel.main.is-hu .gua-panel-title {{ color: var(--indigo); }}
+.gua-panel.main.is-bian {{ border-top: 3px solid var(--accent); background: linear-gradient(180deg, #fcf8ee 0%, #fffdf9 42%); }}
+.gua-panel.main.is-bian .gua-panel-title {{ color: var(--amber); }}
+.gua-panel.extra {{ border-top: 3px solid var(--plum); background: linear-gradient(180deg, #f9f5f8 0%, var(--surface) 48%); }}
+.gua-panel.extra .gua-panel-title {{ color: var(--plum); }}
+.gua-panel-title {{
+  font-family: var(--serif);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #6b5642;
+  letter-spacing: 3px;
+  text-indent: 3px;
+  margin-bottom: 5px;
+}}
+.gua-panel-name {{
+  font-family: var(--kai);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 2px;
+  margin-bottom: 13px;
+}}
+.gua-panel-fu {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 12px;
+}}
+.gua-bar {{
+  display: flex;
+  width: 84px;
+  height: 7px;
+  align-items: center;
+}}
+/* 统一墨色爻条（消除冷暖色差带来的视觉错位错觉） */
+.gua-bar.bar-yang {{
+  background: #46372b;
+  border-radius: 1.5px;
+}}
+.gua-bar.bar-yin {{
+  justify-content: space-between;
+  background: transparent;
+}}
+.gua-bar.bar-yin i {{
+  display: block;
+  width: 35px;
+  height: 7px;
+  background: #46372b;
+  border-radius: 1.5px;
+}}
+.gua-bar-row {{
+  display: flex;
+  height: 15px;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}}
+.gua-bar.bar-dong.bar-yang {{
+  background: #a96d24;
+}}
+.gua-bar.bar-dong.bar-yin i {{
+  background: #a96d24;
+}}
+.gua-bar.bar-changed.bar-yang {{
+  background: #a96d24;
+}}
+.gua-bar.bar-changed.bar-yin i {{
+  background: #a96d24;
+}}
+.gua-dong-mark {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--cinnabar);
+  flex-shrink: 0;
+}}
+.gua-dong-mark.empty {{ visibility: hidden; }}
+.gua-chg-mark {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 16px;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}}
+.gua-legend {{
+  font-family: var(--serif);
+  font-size: 12.5px;
+  color: #4d4034;
+  text-align: center;
+  margin-top: 10px;
+  letter-spacing: 0.3px;
+}}
+.gua-panel-trigram {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-family: var(--serif);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 11px;
+}}
+.tri-sep {{ color: var(--muted); }}
+
+.gua-toggle-bar {{
+  display: flex;
+  justify-content: center;
+  margin: 14px 0 8px;
+}}
 .gua-toggle-btn {{
-  padding: 8px 20px; border: 1px solid #c49a3c; border-radius: 20px;
-  background: #fff; color: #8b6914; cursor: pointer; font-size: 14px;
-  font-family: inherit; transition: all 0.2s;
+  padding: 6px 18px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-family: inherit;
+  transition: background 0.18s, border-color 0.18s, color 0.18s;
 }}
-.gua-toggle-btn:hover {{ background: #fdf2e0; border-color: #8b6914; }}
-.gua-toggle-btn.active {{ background: #c49a3c; color: #fff; border-color: #c49a3c; }}
+.gua-toggle-btn:hover {{
+  background: var(--accent-soft);
+  border-color: var(--amber-line);
+  color: var(--brand);
+}}
+.gua-toggle-btn.active {{
+  background: var(--brand);
+  color: #fcfaf6;
+  border-color: var(--brand);
+}}
+#cuozong-gua-panel {{ margin-top: 12px; }}
 
-.badge {{ font-size: 11px; background: #fdf2e0; color: #8b6914; padding: 1px 8px; border-radius: 10px; margin-left: 6px; }}
+/* 3b. 爻象详表 */
+.yao-table-wrap {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  box-shadow: 0 1px 3px rgba(39,31,24,0.04);
+}}
+.yao-table {{
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}}
+.yao-table th {{
+  background: linear-gradient(180deg, #eff3f6 0%, #e7edf1 100%);
+  color: var(--indigo);
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: 1.5px;
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--indigo-line);
+  text-align: center;
+  white-space: nowrap;
+}}
+.yao-table thead th.group-head {{
+  border-bottom: 1px solid var(--line);
+  padding: 9px 10px;
+}}
+.yao-table thead th.grp-ben {{
+  border-left: 1px solid var(--line-soft);
+  border-right: 1px solid var(--line-soft);
+}}
+.yao-table td {{
+  padding: 10px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}}
+.yao-table tbody tr:last-child td {{ border-bottom: none; }}
+.yao-table tr.dong {{ background: #faf1df; }}
+.yao-table tr.dong td.yao-pos-cell {{
+  color: var(--brand);
+  font-weight: 700;
+}}
+.yao-pos-cell {{
+  width: 56px;
+  font-family: var(--serif);
+  color: #4b3d30;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}}
+.yao-shou-cell {{
+  width: 58px;
+  color: var(--ink-2);
+  font-weight: 500;
+  white-space: nowrap;
+}}
+.yao-lqdz-cell {{
+  width: 72px;
+  text-align: right !important;
+  padding-right: 10px !important;
+  padding-left: 12px !important;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  border-left: 1px solid var(--line-soft);
+}}
+.yao-lqdz-cell.bian {{
+  width: 76px;
+  padding-left: 12px !important;
+  border-left: 1px solid var(--line-soft);
+}}
+.yao-lqdz-cell.muted {{ color: var(--muted); font-weight: 400; }}
+.yao-lqdz-cell.changed {{ color: var(--brand); font-weight: 700; }}
+.yao-bar-cell {{
+  width: 66px;
+  text-align: center !important;
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+}}
+.yao-bar-cell.bian {{
+  width: 72px;
+  padding-right: 14px !important;
+  text-align: left !important;
+  padding-left: 6px !important;
+}}
+.yao-mark-cell {{
+  width: 58px;
+  text-align: center !important;
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+  white-space: nowrap;
+}}
+.yao-fushen-cell {{
+  width: 156px;
+  text-align: left !important;
+  padding-left: 6px !important;
+  padding-right: 10px !important;
+  white-space: nowrap;
+}}
+.yao-mark-stack {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}}
+.yao-bar {{
+  display: inline-flex;
+  width: 56px;
+  height: 6px;
+  align-items: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+}}
+.yao-bar.bar-yang {{ background: #46372b; border-radius: 1.5px; }}
+.yao-bar.bar-yin {{ justify-content: space-between; }}
+.yao-bar.bar-yin i {{ display: block; width: 23px; height: 6px; background: #46372b; border-radius: 1.5px; }}
+.yao-bar.bar-dong.bar-yang {{ background: #a96d24; }}
+.yao-bar.bar-dong.bar-yin i {{ background: #a96d24; }}
+.yao-bar.bar-muted.bar-yang {{ background: #c5bcb0; }}
+.yao-bar.bar-muted.bar-yin i {{ background: #c5bcb0; }}
+.sy-pill, .dong-dot, .tag {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  height: 20px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-weight: 600;
+}}
+.sy-pill {{
+  background: var(--brand);
+  color: #fcfaf6;
+}}
+.sy-pill.ying {{
+  background: #6c6156;
+}}
+.dong-dot {{
+  background: #eedab2;
+  color: #6c4110;
+  border: 1px solid #dcc08a;
+}}
+.tag-kong, .tag-po {{ background: var(--cinnabar-bg); color: var(--cinnabar); border: 1px solid var(--cinnabar-line); font-weight: 500; }}
+.tag-an {{ background: var(--sage-bg); color: var(--sage); border: 1px solid var(--sage-line); font-weight: 500; }}
+.tag-mu {{ background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-line); font-weight: 500; }}
+/* 伏神：同行独立微列，所有六爻行高严格一致 */
+.yao-table td {{
+  height: 44px;
+}}
+.fushen-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 2px 3px;
+  background: #f5efe3;
+  border: 1px dashed #cfc1ab;
+  border-radius: 3px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--ink-2);
+}}
+.fushen-empty {{
+  color: transparent;
+  user-select: none;
+}}
+.fushen-badge {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 2px;
+  background: var(--plum);
+  color: #fcfaf6;
+  font-family: var(--serif);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}}
+.fushen-name {{
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 0.3px;
+}}
+.fushen-rel {{
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 2px;
+  line-height: 1.5;
+  font-weight: 500;
+}}
+.fushen-rel.rel-good {{ background: var(--sage-bg); color: var(--sage); border: 1px solid var(--sage-line); }}
+.fushen-rel.rel-bad {{ background: var(--cinnabar-bg); color: var(--cinnabar); border: 1px solid var(--cinnabar-line); }}
+.fushen-rel.rel-mid {{ background: var(--surface); color: var(--muted); border: 1px solid var(--line-soft); }}
+.yao-legend {{
+  font-family: var(--serif);
+  font-size: 12.5px;
+  color: #4d4034;
+  margin-top: 9px;
+  text-align: right;
+  letter-spacing: 0.25px;
+}}
 
-/* 爻表 */
-.yao-table {{ width: 100%; border-collapse: collapse; margin-bottom: 32px; font-size: 14px; }}
-.yao-table th {{ background: #5c3d2e; color: #f5f0e8; padding: 10px 6px; white-space: nowrap; }}
-.yao-table td {{ padding: 10px 6px; text-align: center; border-bottom: 1px solid #d4c5b2; vertical-align: middle; }}
-.yao-table tr.dong {{ background: #fdf2e0; font-weight: bold; }}
-.yao-table tr.dong td:first-child::before {{ content: "▶ "; color: #c49a3c; }}
-.yao-table .gua-fu {{ font-family: "SimSun", "KaiTi", serif; font-size: 13px; letter-spacing: 0; color: #5c3d2e; white-space: nowrap; }}
-.yao-table .gua-fu-grey {{ color: #b0a090; }}
-/* 爻象横向对齐 */
-.yao-lq {{ display: inline-block; width: 2.8em; }}
-.yao-dz {{ display: inline-block; width: 1.8em; }}
-.yao-gf {{ display: inline-block; width: 6em; text-align: center; font-family: "SimSun","KaiTi",serif; font-size: 14px; }}
-.yao-sy {{ display: inline-block; width: 1.4em; text-align: center; font-weight: bold; }}
-.yao-dm {{ display: inline-block; width: 1.2em; text-align: center; color: #c49a3c; font-weight: bold; }}
-.yao-tag {{ display: inline-block; width: 3.4em; font-size: 12px; white-space: nowrap; }}
-.yao-shou {{ white-space: nowrap; padding-right: 10px; }}
-.yao-shou {{ white-space: nowrap; padding-right: 10px; }}
-.yao-ben, .yao-bian {{ white-space: nowrap; }}
-.bian-sub td {{ border-bottom: 1px dotted #d4c5b2; }}
+/* 3b2. 旺相休囚死（消除发虚描边，层级清晰） */
+.wxs-sub {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #344450;
+  letter-spacing: 0.4px;
+  background: linear-gradient(90deg, var(--indigo-bg) 0%, #f7f4ee 100%);
+  border: 1px solid var(--indigo-line);
+  border-left: 3px solid var(--indigo);
+  border-radius: 0 4px 4px 0;
+  padding: 8px 14px;
+  margin: -4px 0 14px;
+  line-height: 1.55;
+}}
+.wxs-lead {{
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 2px;
+  background: var(--indigo);
+  color: #fdfaf5;
+  font-family: var(--serif);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  flex-shrink: 0;
+}}
+.wxs-row {{
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}}
+@media (max-width: 560px) {{ .wxs-row {{ grid-template-columns: repeat(3, 1fr); }} }}
+.wxs-card {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-top-width: 2.5px;
+  border-radius: 4px;
+  padding: 11px 14px;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow: 0 1px 2px rgba(39,31,24,0.03), inset 0 1px 0 rgba(255,255,255,0.85);
+}}
+.wxs-card.wxs-top {{ background: linear-gradient(180deg, #fcfaf5 0%, #f7f1e4 100%); }}
+.wxs-mu   {{ border-top-color: #3d6b4f; }}
+.wxs-huo  {{ border-top-color: #9c4339; }}
+.wxs-tu   {{ border-top-color: #a47c32; }}
+.wxs-jin  {{ border-top-color: #8c867c; }}
+.wxs-shui {{ border-top-color: #23282d; }}
+.wxs-card .wxs-name {{
+  font-family: var(--serif);
+  font-size: 16.5px;
+  font-weight: 700;
+  width: 34px;
+  height: 34px;
+  line-height: 34px;
+  text-align: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22);
+}}
+.wxs-card .wxs-state {{ font-size: 14px; font-weight: 600; color: var(--ink-2); letter-spacing: 1px; }}
+.wxs-mu .wxs-name   {{ background: #3d6b4f; }}
+.wxs-huo .wxs-name  {{ background: #9c4339; }}
+.wxs-tu .wxs-name   {{ background: #a47c32; }}
+.wxs-jin .wxs-name  {{ background: #8c867c; color: #ffffff; }}
+.wxs-shui .wxs-name {{ background: #23282d; }}
 
-/* 特殊标签徽章 */
-.tag {{ display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; margin-left: 4px; font-weight: normal; }}
-.tag-kong {{ background: #fce4ec; color: #c62828; border: 1px solid #ef9a9a; }}
-.tag-po {{ background: #fce4ec; color: #c62828; border: 1px solid #ef9a9a; }}
-.tag-an {{ background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }}
-.tag-mu {{ background: #fff3e0; color: #e65100; border: 1px solid #ffcc80; }}
+/* 3c. 特殊格局 */
+.pattern-card {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  padding: 16px 20px;
+  font-size: 13.5px;
+  line-height: 1.85;
+  color: var(--ink);
+}}
+.pattern-card p {{ margin-bottom: 6px; }}
+.pattern-card p:last-child {{ margin-bottom: 0; }}
+.pattern-card .pattern-head {{
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--brand);
+  margin: 12px 0 6px;
+}}
+.pattern-card .pattern-head:first-child {{ margin-top: 0; }}
+.pattern-card strong {{ color: var(--brand); font-weight: 600; }}
+.pattern-conclusion {{
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: var(--accent-soft);
+  border-radius: 5px;
+  color: var(--ink);
+}}
 
-/* 五行色 */
-.wx-金 {{ color: #c9a84c; }}
-.wx-木 {{ color: #4c8b5c; }}
-.wx-水 {{ color: #4c6b8b; }}
-.wx-火 {{ color: #c94c4c; }}
-.wx-土 {{ color: #8b7355; }}
+/* 3d. 神煞表 */
+.shensha-grid {{
+  background: var(--card);
+  border: 1px solid var(--plum-line);
+  border-top: 3px solid var(--plum);
+  border-radius: 4px;
+  overflow: hidden;
+}}
+.shensha-row {{
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 12px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  align-items: center;
+  font-size: 13px;
+}}
+.shensha-row:last-child {{ border-bottom: none; }}
+.shensha-label {{
+  font-family: var(--serif);
+  color: var(--plum);
+  font-weight: 700;
+  white-space: nowrap;
+  letter-spacing: 0.5px;
+}}
+.shensha-chips {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+.ss-chip {{
+  display: inline-block;
+  font-family: var(--serif);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: var(--plum-bg);
+  border: 1px solid var(--plum-line);
+  border-radius: 3px;
+  padding: 1px 9px;
+}}
+.ss-chip.key {{ background: var(--accent-soft); border-color: var(--amber-line); color: var(--amber); font-weight: 700; }}
+.ss-none {{ font-family: var(--serif); color: var(--muted); font-size: 12.5px; }}
 
-/* 旺相休囚死（五行之气随月令流转） */
-.wxs-sub  {{ font-size: 13px; color: #9e8b7a; margin: 4px 0 12px; }}
-.wxs-row  {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 32px; }}
-.wxs-card {{ flex: 1; min-width: 130px; max-width: 170px; background: #faf7f2; border: 1px solid #d4c5b2; border-radius: 8px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; line-height: 1.2; }}
-.wxs-card .wxs-name  {{ font-size: 18px; font-weight: bold; }}
-.wxs-card .wxs-state {{ font-size: 15px; font-weight: bold; letter-spacing: 1px; }}
-/* 五行字色（低饱和，统一浅宣纸背景；金为白字以深色描边保证可见） */
-.wxs-mu   {{ color: #4d8a5e; }}
-.wxs-huo  {{ color: #b0554a; }}
-.wxs-tu   {{ color: #93752f; }}
-.wxs-jin  {{ color: #fffdf5; text-shadow: 1px 1px 0 #6b5a4e, -1px -1px 0 #6b5a4e, 1px -1px 0 #6b5a4e, -1px 1px 0 #6b5a4e; }}
-.wxs-shui {{ color: #333f47; }}
+/* 4. 定性总览（克制三色语义） */
+.verdict-box {{
+  padding: 22px 26px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.65);
+}}
+.verdict-box.ji {{ background: linear-gradient(180deg, #eff6f1 0%, #e4f0e8 100%); border-color: var(--sage-line); border-top: 3px solid var(--sage); }}
+.verdict-box.ji .verdict {{ color: var(--sage); }}
+.verdict-box.ping {{ background: linear-gradient(180deg, #fcf4e5 0%, #f6e9ce 100%); border-color: var(--amber-line); border-top: 3px solid var(--accent); }}
+.verdict-box.ping .verdict {{ color: var(--amber); }}
+.verdict-box.xiong {{ background: linear-gradient(180deg, #fcf0ed 0%, #f7e4e0 100%); border-color: var(--cinnabar-line); border-top: 3px solid var(--cinnabar); }}
+.verdict-box.xiong .verdict {{ color: var(--cinnabar); }}
+.verdict {{
+  font-family: var(--kai);
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  line-height: 1.55;
+  margin-bottom: 10px;
+  text-align: center;
+}}
+.verdict-detail {{
+  font-size: 13.5px;
+  color: var(--ink-2);
+  line-height: 1.8;
+  text-align: left;
+}}
 
-/* 定性框 */
-.verdict-box {{ padding: 20px; border-radius: 8px; margin-bottom: 32px; text-align: center; }}
-.verdict-box.ji {{ background: #e8f5e9; border: 1px solid #81c784; }}
-.verdict-box.xiong {{ background: #fbe9e7; border: 1px solid #e57373; }}
-.verdict-box.ping {{ background: #fff8e1; border: 1px solid #ffb74d; }}
-.verdict {{ font-size: 20px; font-weight: bold; }}
+/* 通用卡片容器 */
+.detail-card {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-top: 2.5px solid var(--indigo);
+  border-radius: 4px;
+  padding: 16px 20px;
+  font-size: 14px;
+  line-height: 1.85;
+  box-shadow: 0 1px 3px rgba(44,76,99,0.04), inset 0 1px 0 rgba(255,255,255,0.85);
+}}
+.kv-row {{
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--line-soft);
+  align-items: baseline;
+}}
+.kv-row:last-child {{ border-bottom: none; padding-bottom: 0; }}
+.kv-row:first-child {{ padding-top: 0; }}
+.kv-k {{
+  font-family: var(--serif);
+  color: var(--indigo);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+}}
+.kv-v {{ color: var(--ink); }}
+.ys-note {{
+  margin-top: 12px;
+  background: linear-gradient(90deg, var(--indigo-bg) 0%, #f9f6f0 100%);
+  border: 1px solid var(--indigo-line);
+  border-left: 3px solid var(--indigo);
+  border-radius: 0 4px 4px 0;
+  padding: 12px 16px;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  line-height: 1.85;
+  color: var(--ink);
+  letter-spacing: 0.25px;
+}}
+.ys-note-tag {{
+  display: inline-block;
+  font-family: var(--serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #fdfaf5;
+  background: var(--indigo);
+  border-radius: 2px;
+  padding: 1px 8px;
+  margin-right: 9px;
+  vertical-align: 1px;
+}}
+.note {{
+  font-family: var(--serif);
+  font-size: 13px;
+  color: #4a3c2f;
+  margin-top: 10px;
+  line-height: 1.8;
+  letter-spacing: 0.25px;
+  padding: 7px 13px;
+  background: var(--surface);
+  border-left: 2.5px solid var(--line);
+  border-radius: 0 3px 3px 0;
+}}
 
-/* 通用标题 */
-h2 {{ font-size: 20px; color: #5c3d2e; border-left: 4px solid #8b7355; padding-left: 12px; margin: 32px 0 16px; }}
-h3 {{ font-size: 16px; color: #6b5a4e; margin: 16px 0 8px; }}
+/* 6. 动爻卡片 */
+.dong-yao-card {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  padding: 14px 18px;
+  margin-bottom: 12px;
+  font-size: 13.5px;
+  line-height: 1.8;
+}}
+.dong-yao-card h3 {{
+  margin: 0 0 8px;
+  font-size: 15.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}}
+.dong-change-pill {{
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--amber);
+  border: 1px solid var(--amber-line);
+}}
+.dong-change-pill.bad {{ background: var(--cinnabar-bg); color: var(--cinnabar); border-color: var(--cinnabar-line); }}
+.dong-change-pill.good {{ background: var(--sage-bg); color: var(--sage); border-color: var(--sage-line); }}
+.dong-yao-card p {{ margin: 3px 0; color: var(--ink-2); }}
+.dong-yao-card p strong {{ color: var(--ink); font-weight: 600; }}
 
-/* 动爻卡片 */
-.dong-yao-card {{ background: #fdf2e0; border-left: 4px solid #c49a3c; padding: 16px; margin-bottom: 12px; border-radius: 0 6px 6px 0; }}
+/* 6b. 生克链条（清晰节点流） */
+.chain-flow {{
+  background: var(--card);
+  border: 1px solid var(--indigo-line);
+  border-top: 2.5px solid var(--indigo);
+  border-radius: 4px;
+  padding: 16px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}}
+.chain-node {{
+  background: var(--indigo-bg);
+  border: 1px solid var(--indigo-line);
+  border-radius: 4px;
+  padding: 6px 11px;
+  font-family: var(--serif);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+}}
+.chain-node strong.ke {{ color: var(--cinnabar); font-weight: 600; }}
+.chain-node strong.sheng {{ color: var(--sage); font-weight: 600; }}
+.chain-arrow {{
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 15px;
+}}
 
-/* 生克链条可视化 */
-.chain-box {{ background: #fff; border: 1px solid #d4c5b2; border-radius: 8px; padding: 20px; margin-bottom: 12px; font-family: "SimSun", "KaiTi", serif; font-size: 15px; text-align: center; line-height: 2.4; letter-spacing: 1px; }}
-.chain-box .arrow {{ color: #c49a3c; font-weight: bold; }}
-.chain-box .arrow-back {{ color: #c62828; font-weight: bold; }}
+/* 8. 六神与象意画面 */
+.shou-list {{
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}}
+.shou-list li {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 11px 16px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--ink-2);
+}}
+.shou-list li strong {{ color: var(--brand); font-weight: 600; }}
+.xiangyi-scene {{
+  background: var(--card);
+  border: 1px solid var(--indigo-line);
+  border-top: 3px solid var(--indigo);
+  border-radius: 4px;
+  padding: 18px 22px;
+  box-shadow: 0 1px 4px rgba(44,76,99,0.05);
+}}
+.xiangyi-title {{
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--indigo);
+  margin-bottom: 8px;
+  letter-spacing: 0.6px;
+}}
+.xiangyi-yanbian {{
+  font-family: var(--serif);
+  font-size: 13.5px;
+  color: var(--ink);
+  background: var(--indigo-bg);
+  border: 1px solid var(--indigo-line);
+  border-radius: 4px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  line-height: 1.85;
+}}
+.xiangyi-list {{
+  list-style: none;
+  counter-reset: xy;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}}
+.xiangyi-list li {{
+  counter-increment: xy;
+  position: relative;
+  padding: 8px 12px 8px 34px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--ink-2);
+}}
+.xiangyi-list li::before {{
+  content: counter(xy);
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  border: 1px solid var(--amber-line);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 700;
+}}
 
-/* 趋势 + 建议双栏 */
-.split-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }}
-@media (max-width: 600px) {{ .split-grid {{ grid-template-columns: 1fr; }} }}
-.trend-card {{ background: #f1f8e9; border: 1px solid #aed581; border-radius: 8px; padding: 20px; }}
-.advice-card {{ background: #fff3e0; border: 1px solid #ffb74d; border-radius: 8px; padding: 20px; }}
-.trend-card h3 {{ color: #558b2f; margin-top: 0; }}
-.advice-card h3 {{ color: #e65100; margin-top: 0; }}
-.trend-card p, .advice-card p {{ white-space: pre-wrap; }}
+/* 应期条列化 */
+.yq-items {{
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}}
+.yq-items li {{
+  position: relative;
+  padding-left: 14px;
+}}
+.yq-items li::before {{
+  content: "·";
+  position: absolute;
+  left: 3px;
+  font-weight: 700;
+  color: inherit;
+}}
+.pattern-kv-list {{
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 4px 0 10px;
+}}
+.pattern-kv {{
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+  line-height: 1.7;
+  background: var(--surface);
+}}
+.pattern-kv:last-child {{ border-bottom: none; }}
+.pattern-kv-k {{ font-family: var(--serif); color: var(--brand); font-weight: 700; }}
+.pattern-kv-v {{ color: var(--ink-2); }}
+.pattern-kv.conclusion {{
+  background: var(--accent-soft);
+}}
+.pattern-kv.conclusion .pattern-kv-k {{ color: var(--amber); }}
+.pattern-kv.conclusion .pattern-kv-v {{ color: var(--ink); }}
 
-/* 综合断语 */
-.final-verdict {{ background: #fff; border: 1px solid #d4c5b2; border-radius: 8px; padding: 24px; font-size: 15px; line-height: 2; white-space: pre-wrap; }}
+/* 9. 应期三层（松绿 / 黛青 / 朱砂三色语义） */
+.yingqi-layers {{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}}
+.yq-layer {{
+  border-radius: 0 8px 8px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--ink-2);
+}}
+.yq-layer .yq-head {{
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 4px;
+}}
+.yq-main {{ background: var(--sage-bg); border-color: var(--sage-line); border-left-color: var(--sage); }}
+.yq-main .yq-head {{ color: var(--sage); }}
+.yq-aux {{ background: var(--indigo-bg); border-color: var(--indigo-line); border-left-color: var(--indigo); }}
+.yq-aux .yq-head {{ color: var(--indigo); }}
+.yq-risk {{ background: var(--cinnabar-bg); border-color: var(--cinnabar-line); border-left-color: var(--cinnabar); }}
+.yq-risk .yq-head {{ color: var(--cinnabar); }}
 
-/* 解卦过程全文附录 */
-.step-full {{ background: #faf7f2; border: 1px solid #e8dfd2; border-radius: 8px; padding: 18px; font-size: 13px; line-height: 1.8; white-space: pre-wrap; word-break: break-word; color: #4e3d2f; }}
-.step-full strong {{ color: #6d3518; background: #fff1d6; border-radius: 4px; padding: 1px 4px; font-weight: 700; }}
-.pattern-deep {{ border-left: 4px solid #c49a3c; }}
-.pattern-deep strong {{ color: #7a2f0f; background: #ffe7ba; }}
-.yingqi-layers {{ margin-top: 12px; padding: 12px 16px; }}
-.yingqi-layers p {{ margin: 6px 0; }}
-.md-full-section {{ margin-bottom: 20px; }}
-.md-full-section h3 {{ color: #5c3d2e; margin: 0 0 8px 0; font-size: 15px; }}
-.md-full-intro {{ color: #9e8b7a; font-size: 13px; margin-bottom: 16px; }}
+/* 10. 综合断语 */
+.final-verdict {{
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand);
+  border-radius: 4px;
+  padding: 22px 26px;
+  font-size: 14.5px;
+  line-height: 1.98;
+  color: var(--ink);
+  margin-bottom: 14px;
+  box-shadow: 0 1px 3px rgba(39,31,24,0.04);
+}}
+.final-verdict p {{ margin-bottom: 10px; }}
+.final-verdict p:last-child {{ margin-bottom: 0; }}
+.split-grid {{
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}}
+@media (max-width: 640px) {{ .split-grid {{ grid-template-columns: 1fr; }} }}
+.trend-card, .advice-card {{
+  border-radius: 8px;
+  padding: 16px 20px;
+  font-size: 13.5px;
+  line-height: 1.85;
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}}
+.trend-card {{ background: linear-gradient(180deg, #eff6f1 0%, var(--card) 55%); border-color: var(--sage-line); border-top: 3px solid var(--sage); }}
+.advice-card {{ background: linear-gradient(180deg, #fbf4e6 0%, var(--card) 55%); border-color: var(--amber-line); border-top: 3px solid var(--accent); }}
+.trend-card h3 {{ color: var(--sage); margin: 0 0 8px; font-size: 15px; }}
+.advice-card h3 {{ color: var(--amber); margin: 0 0 8px; font-size: 15px; }}
+.trend-card p, .advice-card p {{ margin-bottom: 6px; }}
+.trend-card p:last-child, .advice-card p:last-child {{ margin-bottom: 0; }}
+.md-list {{ padding-left: 1.3em; margin: 4px 0 8px; }}
+.md-list li {{ margin-bottom: 4px; }}
+.md-sub {{ font-size: 13px; color: var(--ink-2); margin-top: 2px; padding-left: 8px; border-left: 2px solid var(--line-soft); }}
+.md-h {{ font-family: var(--serif); font-size: 14.5px; font-weight: 700; color: var(--brand); margin: 12px 0 6px; }}
 
-/* 技术留痕（默认收起 · 内部流程记录，非断语） */
-.tech-trail {{ margin-top: 40px; border: 1px dashed #d4c5b2; border-radius: 8px; background: #f7f4ee; }}
+/* 11. 解卦过程全文（默认折叠收起，需要复核再展开） */
+.collapsible-box {{
+  margin-top: 32px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  overflow: hidden;
+}}
+.collapsible-box > summary {{
+  cursor: pointer;
+  padding: 13px 18px;
+  font-family: var(--serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 0.6px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}}
+.collapsible-box > summary::-webkit-details-marker {{ display: none; }}
+.collapsible-box > summary::after {{ content: "展开 ▾"; font-family: var(--sans); font-size: 12px; font-weight: 400; color: var(--muted); }}
+.collapsible-box[open] > summary {{ border-bottom: 1px solid var(--line); background: var(--card); }}
+.collapsible-box[open] > summary::after {{ content: "收起 ▴"; }}
+.collapsible-body {{ padding: 16px 20px 8px; }}
+.md-full-intro {{
+  font-family: var(--serif);
+  color: #4a3c2f;
+  font-size: 13px;
+  margin-bottom: 14px;
+  line-height: 1.75;
+}}
+.md-full-section {{
+  margin-bottom: 16px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 14px 18px;
+}}
+.md-full-section h3 {{ margin: 0 0 8px; font-size: 14.5px; color: var(--brand); border-bottom: 1px dashed var(--line-soft); padding-bottom: 6px; }}
+.step-full {{ font-size: 13.5px; line-height: 1.85; color: var(--ink-2); }}
+.step-full p {{ margin-bottom: 6px; }}
+.step-full p:last-child {{ margin-bottom: 0; }}
+.step-full strong {{ color: var(--ink); font-weight: 600; }}
+
+/* 12. 技术留痕（默认收起） */
+.tech-trail {{
+  margin-top: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  background: #f2ece1;
+}}
 .tech-trail > summary {{
-  cursor: pointer; padding: 12px 18px; font-size: 13px; color: #8b7355;
-  font-weight: bold; letter-spacing: 1px; list-style: none;
+  cursor: pointer;
+  padding: 11px 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }}
 .tech-trail > summary::-webkit-details-marker {{ display: none; }}
-.tech-trail > summary::before {{ content: "▸ "; }}
-.tech-trail[open] > summary::before {{ content: "▾ "; }}
-.tech-trail[open] > summary {{ border-bottom: 1px dashed #d4c5b2; }}
-.tech-trail-note {{ padding: 12px 18px 0; font-size: 12px; color: #9e8b7a; line-height: 1.7; }}
-.tech-trail .md-full-section {{ padding: 0 18px; }}
-.tech-trail .step-full {{ font-size: 12px; color: #6b5a4e; background: #fff; }}
-
-/* 页脚 */
-.report-footer {{ margin-top: 48px; padding-top: 24px; border-top: 1px solid #d4c5b2; text-align: center; font-size: 12px; color: #9e8b7a; }}
-.verify-stamp {{ font-size: 14px; color: #5c8a5c; margin-bottom: 8px; }}
-.disclaimer {{ margin-top: 12px; font-style: italic; }}
+.tech-trail > summary::after {{ content: "展开 ▾"; font-weight: 400; }}
+.tech-trail[open] > summary {{ border-bottom: 1px dashed var(--line); }}
+.tech-trail[open] > summary::after {{ content: "收起 ▴"; }}
+.tech-trail-note {{ padding: 12px 18px 0; font-size: 12px; color: var(--muted); line-height: 1.7; }}
+.tech-trail .md-full-section {{ margin: 12px 18px; background: var(--card); }}
+.tech-trail .step-full {{ font-size: 12px; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }}
 
 /* 旺衰标记 */
-.ws-wang {{ color: #2e7d32; font-weight: bold; }}
-.ws-zhong {{ color: #e65100; font-weight: bold; }}
-.ws-xiu {{ color: #c62828; font-weight: bold; }}
-.ws-kong {{ color: #9e9e9e; font-weight: bold; text-decoration: line-through; }}
+.ws-wang {{ color: var(--sage); font-weight: 700; }}
+.ws-zhong {{ color: var(--amber); font-weight: 700; }}
+.ws-xiu {{ color: var(--cinnabar); font-weight: 700; }}
+.ws-kong {{ color: var(--muted); font-weight: 700; text-decoration: line-through; }}
+
+/* 13. 页脚 */
+.report-footer {{
+  margin-top: 44px;
+  padding-top: 22px;
+  border-top: 3px double var(--line);
+  text-align: center;
+  font-family: var(--serif);
+  font-size: 12.5px;
+  color: #4f4134;
+  letter-spacing: 0.3px;
+}}
+.verify-stamp {{ font-size: 13px; color: var(--sage); font-weight: 600; margin-bottom: 6px; }}
+.disclaimer {{ margin-top: 10px; }}
 
 @media print {{
   body {{ background: #fff; }}
-  .container {{ max-width: 100%; padding: 20px; }}
-  .yao-table th {{ background: #5c3d2e !important; color: #fff !important; -webkit-print-color-adjust: exact; }}
-  .dong-yao-card, .chain-box, .trend-card, .advice-card, .gua-panel {{ -webkit-print-color-adjust: exact; }}
-  #cuozong-gua-panel {{ display: flex !important; }}
+  .page-layout {{ display: block; max-width: 100%; padding: 0; }}
+  .container {{ max-width: 100%; padding: 16px; }}
+  .toc-rail, .toc-mobile {{ display: none !important; }}
+  #cuozong-gua-panel {{ display: grid !important; }}
   .gua-toggle-btn {{ display: none; }}
+  .collapsible-box {{ break-inside: avoid; }}
 }}
 </style>
 <script>
@@ -977,7 +2735,7 @@ function toggleCuoZong() {{
   var panel = document.getElementById('cuozong-gua-panel');
   var btn = document.getElementById('btn-cuozong');
   if (panel.style.display === 'none' || panel.style.display === '') {{
-    panel.style.display = 'flex';
+    panel.style.display = 'grid';
     btn.classList.add('active');
     btn.textContent = btn.textContent.replace('▸', '▾');
   }} else {{
@@ -986,14 +2744,153 @@ function toggleCuoZong() {{
     btn.textContent = btn.textContent.replace('▾', '▸');
   }}
 }}
+
+document.addEventListener('DOMContentLoaded', function() {{
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc-link'));
+  if (!tocLinks.length) return;
+
+  // Hide links whose target section does not exist or is empty (e.g. 静卦无生克链条)
+  tocLinks.forEach(function(link) {{
+    var id = link.getAttribute('href').slice(1);
+    var el = document.getElementById(id);
+    if (!el || (el.tagName === 'SECTION' && !el.innerHTML.trim())) {{
+      link.parentElement.style.display = 'none';
+    }}
+  }});
+  Array.prototype.slice.call(document.querySelectorAll('.toc-mobile-body a')).forEach(function(link) {{
+    var id = link.getAttribute('href').slice(1);
+    var el = document.getElementById(id);
+    if (!el || (el.tagName === 'SECTION' && !el.innerHTML.trim())) {{
+      link.style.display = 'none';
+    }}
+  }});
+
+  // Auto-open collapsed details when clicking appendix / tech trail links
+  document.querySelectorAll('a[href="#sec-mdfull"], a[href="#sec-tech"]').forEach(function(a) {{
+    a.addEventListener('click', function() {{
+      var target = document.getElementById(a.getAttribute('href').slice(1));
+      if (!target) return;
+      var det = target.tagName === 'DETAILS' ? target : target.querySelector('details');
+      if (det) det.open = true;
+    }});
+  }});
+
+  // Scroll-spy active highlight
+  var targets = tocLinks
+    .map(function(l) {{ return document.getElementById(l.getAttribute('href').slice(1)); }})
+    .filter(Boolean);
+
+  function setActive(id) {{
+    tocLinks.forEach(function(l) {{
+      l.classList.toggle('active', l.getAttribute('href') === '#' + id);
+    }});
+  }}
+
+  if (targets.length) setActive(targets[0].id);
+
+  if ('IntersectionObserver' in window) {{
+    var observer = new IntersectionObserver(function(entries) {{
+      var visible = entries.filter(function(e) {{ return e.isIntersecting; }});
+      if (!visible.length) return;
+      visible.sort(function(a, b) {{ return a.boundingClientRect.top - b.boundingClientRect.top; }});
+      setActive(visible[0].target.id);
+    }}, {{ rootMargin: '-12% 0px -70% 0px', threshold: 0 }});
+    targets.forEach(function(el) {{ observer.observe(el); }});
+  }}
+
+  function syncGuaClassicsHeight() {{
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('.gua-panels .gua-card-classics'));
+    if (!boxes.length) return;
+    boxes.forEach(function(el) {{ el.style.minHeight = ''; }});
+    if (window.innerWidth <= 720) return;
+    var maxH = 0;
+    boxes.forEach(function(el) {{ maxH = Math.max(maxH, el.getBoundingClientRect().height); }});
+    if (maxH > 0) {{
+      var px = Math.ceil(maxH) + 'px';
+      boxes.forEach(function(el) {{ el.style.minHeight = px; }});
+    }}
+  }}
+  syncGuaClassicsHeight();
+  window.addEventListener('resize', syncGuaClassicsHeight);
+}});
 </script>
 </head>
 <body>
+<div class="page-layout">
+
+<!-- 左侧阅读导览 -->
+<aside class="toc-rail" aria-label="阅读导览">
+  <div class="toc-head">阅读导览</div>
+  <div class="toc-tip">初次看卦建议先看标 <strong>重点</strong> 的 4 个板块，其余作依据细查。</div>
+
+  <div class="toc-group-label">先看结论</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-verdict"><span>定性总览</span><span class="toc-key-tag">重点</span></a></li>
+    <li><a class="toc-link" href="#sec-final"><span>综合断语</span><span class="toc-key-tag">重点</span></a></li>
+    <li><a class="toc-link" href="#sec-yingqi"><span>应期推断</span><span class="toc-key-tag">重点</span></a></li>
+  </ul>
+
+  <div class="toc-group-label">象意画面</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-liushou"><span>六神兽提点</span><span class="toc-key-tag">重点</span></a></li>
+  </ul>
+
+  <div class="toc-group-label">排盘基础</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-panels"><span>卦象盘面</span></a></li>
+    <li><a class="toc-link" href="#sec-yao"><span>爻象详表</span></a></li>
+    <li><a class="toc-link" href="#sec-wxs"><span>旺相休囚死</span></a></li>
+  </ul>
+
+  <div class="toc-group-label">推导细节</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-yongshen"><span>用神分析</span></a></li>
+    <li><a class="toc-link" href="#sec-dongbian"><span>动变解析</span></a></li>
+    <li><a class="toc-link" href="#sec-chain"><span>生克链条</span></a></li>
+    <li><a class="toc-link" href="#sec-patterns"><span>特殊格局</span></a></li>
+    <li><a class="toc-link" href="#sec-shiying"><span>世应关系</span></a></li>
+    <li><a class="toc-link" href="#sec-shensha"><span>神煞</span></a></li>
+  </ul>
+
+  <div class="toc-group-label">附录</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-mdfull"><span>解卦过程全文</span></a></li>
+    <li><a class="toc-link" href="#sec-tech"><span>技术留痕</span></a></li>
+  </ul>
+</aside>
+
 <div class="container">
+
+<!-- 窄屏导览 -->
+<details class="toc-mobile">
+  <summary>阅读导览 · 小白先看标亮项</summary>
+  <div class="toc-mobile-body">
+    <a class="is-key" href="#sec-verdict">定性总览</a>
+    <a class="is-key" href="#sec-final">综合断语</a>
+    <a class="is-key" href="#sec-yingqi">应期推断</a>
+    <a class="is-key" href="#sec-liushou">六神兽提点</a>
+    <a href="#sec-panels">卦象盘面</a>
+    <a href="#sec-yao">爻象详表</a>
+    <a href="#sec-wxs">旺相休囚死</a>
+    <a href="#sec-yongshen">用神分析</a>
+    <a href="#sec-dongbian">动变解析</a>
+    <a href="#sec-chain">生克链条</a>
+    <a href="#sec-patterns">特殊格局</a>
+    <a href="#sec-shiying">世应关系</a>
+    <a href="#sec-shensha">神煞</a>
+    <a href="#sec-mdfull">全文附录</a>
+  </div>
+</details>
 
 <!-- 1. 标题区 -->
 <header class="report-header">
-  <p class="author">作者：Cyrux ｜ 微信：drdingno1 ｜ 邮箱：Cyrux.ding@outlook.sg</p>
+  <div class="author-masthead">
+    <span class="author-item"><span class="author-k">作者</span><span class="author-v is-name">Cyrux</span></span>
+    <span class="author-sep" aria-hidden="true"></span>
+    <span class="author-item"><span class="author-k">微信</span><span class="author-v">drdingno1</span></span>
+    <span class="author-sep" aria-hidden="true"></span>
+    <span class="author-item"><span class="author-k">邮箱</span><span class="author-v"><a href="mailto:Cyrux.ding@outlook.sg">Cyrux.ding@outlook.sg</a></span></span>
+  </div>
   <h1>六爻卦象报告</h1>
   <p class="edition-badge {edition_class}">{edition_badge}</p>
   <p class="subtitle">本卦《{ben_gua}》　变卦《{bian_gua}》</p>
@@ -1001,76 +2898,78 @@ function toggleCuoZong() {{
   <p class="date">占卦时间：{date}　农历{lunar}</p>
 </header>
 
-<!-- 2. 卦象信息条 -->
+<!-- 2. 排盘信息条 -->
 <div class="info-bar">
-  <div class="info-item"><span class="label">本卦</span><span class="value">{ben_gua}</span></div>
-  <div class="info-item"><span class="label">变卦</span><span class="value">{bian_gua}</span></div>
-  <div class="info-item"><span class="label">月建</span><span class="value">{yue_jian}</span></div>
-  <div class="info-item"><span class="label">日辰</span><span class="value">{ri_chen}</span></div>
-  <div class="info-item kong-item"><span class="label">日空</span><span class="value">{day_kong}</span></div>
-  <div class="info-item kong-item"><span class="label">月空</span><span class="value">{yue_kong}</span></div>
+  <div class="info-item ganzhi-item"><span class="label">四柱干支</span><span class="value">{ganzhi_display}</span></div>
+  <div class="info-item"><span class="label">月建</span><span class="value">{yue_jian_display}</span></div>
+  <div class="info-item"><span class="label">日辰</span><span class="value">{ri_chen_display}</span></div>
+  <div class="info-item kong-item"><span class="label">日空</span><span class="value">{day_kong_display}</span></div>
+  <div class="info-item kong-item"><span class="label">月空</span><span class="value">{yue_kong_display}</span></div>
 </div>
 
-<!-- 3. 卦象盘面（三栏本变互 + 错综切换） -->
-<h2>卦象盘面</h2>
-{gua_panels_html}
-
-<!-- 3b. 详细爻表 -->
-<h2>爻象详表</h2>
-<table class="yao-table">
-  <thead><tr><th>六神兽</th><th>本卦</th><th>变卦</th></tr></thead>
-  <tbody>
-{yao_rows}
-  </tbody>
-</table>
-
-<!-- 3b2. 旺相休囚死（五行之气月令流转） -->
-{wang_shuai_block}
-
-<!-- 3c. 特殊格局 -->
-{patterns_block}
-
-<!-- 3d. 神煞 -->
-{shensha_block}
-
-<!-- 4. 定性总览 -->
-<h2>定性总览</h2>
+<!-- 3. 定性总览（先结论，再排盘与详析） -->
+<h2 id="sec-verdict">定性总览<span class="h2-key-pill">重点先看</span></h2>
 <div class="verdict-box {verdict_class}">
   <p class="verdict">{qualitative}</p>
   <p class="verdict-detail">{basis}</p>
 </div>
 
+<!-- 4. 卦象盘面 -->
+<h2 id="sec-panels">卦象盘面</h2>
+{gua_panels_html}
+
+<!-- 4b. 爻象详表 -->
+<h2 id="sec-yao">爻象详表</h2>
+<div class="yao-table-wrap">
+<table class="yao-table">
+  <thead><tr><th>爻位</th><th>六神兽</th><th colspan="4" class="group-head grp-ben">本卦</th><th colspan="2" class="group-head">变卦</th></tr></thead>
+  <tbody>
+{yao_rows}
+  </tbody>
+</table>
+</div>
+<p class="yao-legend">注：实条为阳爻，断条为阴爻；琥珀色条为动爻与变出之爻，浅灰条为未变之静爻。</p>
+
+<!-- 4c. 旺相休囚死 -->
+<section id="sec-wxs">{wang_shuai_block}</section>
+
 <!-- 5. 用神分析 -->
-<h2>用神分析</h2>
+<h2 id="sec-yongshen">用神分析</h2>
 {yong_shen_block}
 
 <!-- 6. 动变解析 -->
-<h2>动变解析</h2>
+<h2 id="sec-dongbian">动变解析</h2>
 {dong_bian_block}
 
 <!-- 6b. 生克链条 -->
-{chain_block}
+<section id="sec-chain">{chain_block}</section>
+
+<!-- 6c. 特殊格局 -->
+<section id="sec-patterns">{patterns_block}</section>
 
 <!-- 7. 世应关系 -->
-<h2>世应关系</h2>
+<h2 id="sec-shiying">世应关系</h2>
 {shi_ying_block}
 
-<!-- 8. 六神兽提点 -->
-<h2>六神兽提点</h2>
+<!-- 7b. 神煞 -->
+<section id="sec-shensha">{shensha_block}</section>
+
+<!-- 8. 六神兽与象意画面 -->
+<h2 id="sec-liushou">六神兽提点<span class="h2-key-pill">重点先看</span></h2>
 {liu_shou_block}
 
 <!-- 9. 应期推断 -->
-<h2>应期推断</h2>
+<h2 id="sec-yingqi">应期推断<span class="h2-key-pill">重点先看</span></h2>
 {ying_qi_block}
 
 <!-- 10. 综合断语 -->
-<h2>综合断语</h2>
+<h2 id="sec-final">综合断语<span class="h2-key-pill">重点先看</span></h2>
 {final_block}
 
-<!-- 11. 解卦过程全文（md_full 附录，逐字保真） -->
+<!-- 11. 解卦过程全文（默认折叠收起） -->
 {md_full_block}
 
-<!-- 12. 技术留痕（内部流程记录，默认收起） -->
+<!-- 12. 技术留痕（默认收起） -->
 {tech_trail_block}
 
 <!-- 13. 校验印记 -->
@@ -1080,6 +2979,7 @@ function toggleCuoZong() {{
   <p class="disclaimer">此报告由 AI 六爻解卦 Skill 自动生成，供参考之用。六爻为传统决策辅助工具，不替代理性判断。</p>
 </footer>
 
+</div>
 </div>
 </body>
 </html>"""
@@ -1096,8 +2996,13 @@ def wang_shuai_class(verdict: str) -> str:
 
 
 def verdict_css_class(qualitative: str) -> str:
-    if any(w in qualitative for w in ("吉", "有利", "佳", "顺")): return "ji"
-    if any(w in qualitative for w in ("凶", "不利", "败", "阻")): return "xiong"
+    q = str(qualitative or "")
+    if any(w in q for w in ("大凶", "凶", "不利", "败", "难以推进")):
+        return "xiong"
+    if any(w in q for w in ("有保留", "偏吉有", "先难", "先吉", "反复", "待定", "拉锯", "观望", "慎", "考验")):
+        return "ping"
+    if any(w in q for w in ("吉", "有利", "佳", "顺")):
+        return "ji"
     return "ping"
 
 
@@ -1150,7 +3055,8 @@ def build_gua_fu_cell(ben: str, bian: str) -> str:
 
 
 def build_yao_rows(yao_list: list) -> str:
-    """构建横向六爻表行：六神兽 | 本卦爻象（含动标+世应）| 变卦爻象"""
+    """构建严格分列对齐的六爻表行：爻位 | 六神兽 | 本卦(六亲地支|卦条|标记) | 变卦(六亲地支|卦条)"""
+    wei_map = {6: "六爻", 5: "五爻", 4: "四爻", 3: "三爻", 2: "二爻", 1: "初爻"}
     rows = []
     sorted_yao = sorted(yao_list, key=lambda y: y["pos"], reverse=True)
 
@@ -1159,158 +3065,246 @@ def build_yao_rows(yao_list: list) -> str:
         dong = y.get("dong", False)
         row_class = ' class="dong"' if dong else ""
         b_sy = y.get("shi_ying") or ""
-        b_sy_disp = f' <b>{b_sy}</b>' if b_sy else ""
+        sy_html = ""
+        if b_sy == "世":
+            sy_html = '<span class="sy-pill">世</span>'
+        elif b_sy == "应":
+            sy_html = '<span class="sy-pill ying">应</span>'
 
-        # 特殊标签
         tags = y.get("special_tags", []) or []
         tag_s = "".join(tag_html(t, t) for t in tags)
+        dong_s = '<span class="dong-dot">动</span>' if dong else ""
 
-        # 本卦爻象：对齐用 span + 爻位前缀
-        b_gf = GUA_FU.get(y.get("ben_yin_yang", ""), "")
-        ben_cell = (
-            f'<span class="yao-lq">{y["liu_qin"]}</span>'
-            f'<span class="yao-dz">{y["di_zhi"]}</span>'
-            f'<span class="yao-gf">{b_gf}</span>'
-            f'<span class="yao-sy">{b_sy}</span>'
-            f'<span class="yao-dm">{"○" if dong else ""}</span>'
-            f'<span class="yao-tag">{tag_s}</span>'
-        )
+        ben_yy = y.get("ben_yin_yang", "")
+        ben_bar = single_line_bar_html(ben_yy, grey=False, dong=dong)
 
-        # 变卦爻象：对齐用 span
         bq = y.get("bian_liu_qin") or y["liu_qin"]
         bd = y.get("bian_di_zhi") or y["di_zhi"]
-        b_bg = y.get("bian_yin_yang") or y.get("ben_yin_yang", "")
-        b_gf_b = GUA_FU.get(b_bg, "")
-        b_bsy = y.get("bian_shi_ying") or ""
+        b_bg = y.get("bian_yin_yang") or ben_yy
         diff = (bq != y["liu_qin"] or bd != y["di_zhi"] or dong)
-        gf_cls = 'gua-fu-grey' if diff else 'gua-fu'
-        bian_cell = (
-            f'<span class="yao-lq">{bq}</span>'
-            f'<span class="yao-dz">{bd}</span>'
-            f'<span class="yao-gf {gf_cls}">{b_gf_b}</span>'
-            f'<span class="yao-sy">{b_bsy}</span>'
-            f'<span class="yao-dm"></span>'
-            f'<span class="yao-tag"></span>'
-        )
+        bian_bar = single_line_bar_html(b_bg, grey=not diff, dong=diff)
+        bian_lqdz_cls = "yao-lqdz-cell bian changed" if diff else "yao-lqdz-cell bian muted"
 
+        fu_shen = y.get("fu_shen")
+        if fu_shen:
+            fwx = str(y.get("wu_xing") or DI_ZHI_WUXING.get(y.get("di_zhi", ""), ""))
+            vwx = str(fu_shen.get("wu_xing") or DI_ZHI_WUXING.get(fu_shen.get("di_zhi", ""), ""))
+            sheng_map = {"木": "火", "火": "土", "土": "金", "金": "水", "水": "木"}
+            ke_map = {"木": "土", "土": "水", "水": "火", "火": "金", "金": "木"}
+            if fwx and vwx:
+                if fwx == vwx:
+                    rel_txt, rel_cls = "比和", "rel-mid"
+                elif sheng_map.get(fwx) == vwx:
+                    rel_txt, rel_cls = "飞生伏", "rel-good"
+                elif sheng_map.get(vwx) == fwx:
+                    rel_txt, rel_cls = "伏生飞", "rel-mid"
+                elif ke_map.get(fwx) == vwx:
+                    rel_txt, rel_cls = "飞克伏", "rel-bad"
+                elif ke_map.get(vwx) == fwx:
+                    rel_txt, rel_cls = "伏克飞", "rel-mid"
+                else:
+                    rel_txt, rel_cls = "", "rel-mid"
+            else:
+                rel_txt, rel_cls = "", "rel-mid"
+            rel_html = f'<span class="fushen-rel {rel_cls}">{rel_txt}</span>' if rel_txt else ""
+            fu_cell_html = (
+                f'<span class="fushen-pill">'
+                f'<span class="fushen-badge">伏</span>'
+                f'<span class="fushen-name">{fu_shen["liu_qin"]}{fu_shen["di_zhi"]}{vwx}</span>'
+                f'{rel_html}'
+                f'</span>'
+            )
+        else:
+            fu_cell_html = '<span class="fushen-empty">—</span>'
+
+        row_class = ' class="dong"' if dong else ""
         row_html = (
             f'<tr{row_class}>'
-            f'<td class="yao-shou">{y["liu_shou"]}</td>'
-            f'<td class="yao-ben">{ben_cell}</td>'
-            f'<td class="yao-bian">{bian_cell}</td>'
+            f'<td class="yao-pos-cell">{wei_map.get(pos, str(pos))}</td>'
+            f'<td class="yao-shou-cell">{y["liu_shou"]}</td>'
+            f'<td class="yao-lqdz-cell">{y["liu_qin"]}{y["di_zhi"]}</td>'
+            f'<td class="yao-bar-cell">{ben_bar}</td>'
+            f'<td class="yao-mark-cell"><div class="yao-mark-stack">{sy_html}{dong_s}{tag_s}</div></td>'
+            f'<td class="yao-fushen-cell">{fu_cell_html}</td>'
+            f'<td class="{bian_lqdz_cls}">{bq}{bd}</td>'
+            f'<td class="yao-bar-cell bian">{bian_bar}</td>'
             f'</tr>'
         )
-
-        # 伏神行
-        fu_shen = y.get("fu_shen")
-        fu_row = ""
-        if fu_shen:
-            fu_row = (
-                f'<tr class="fushen"><td colspan="3" style="text-align:left;font-size:12px;color:#9e8b7a;padding:2px 6px;">'
-                f'　└ 伏神：{fu_shen["liu_qin"]}{fu_shen["di_zhi"]}（{fu_shen["wu_xing"]}）'
-                f'</td></tr>'
-            )
-
-        rows.append(row_html + fu_row)
+        rows.append(row_html)
 
     return "\n".join(rows)
 
 
 def build_yong_shen_block(step1: dict, step2: dict) -> str:
     ws_cls = wang_shuai_class(step2.get("verdict", ""))
-    parts = [
-        f'<p><strong>主用神：</strong>{step1["zhu_yong_shen"]}，{step2["yong_shen_location"]}</p>',
-        f'<p><strong>辅助用神：</strong>{step1["fu_zhu_yong_shen"]}</p>',
-        f'<p><strong>月建：</strong>{step2["yue_jian"]}　<strong>日辰：</strong>{step2["ri_chen"]}</p>',
-        f'<p><strong>特殊状态：</strong>{step2["special"]}</p>',
-        f'<p><strong>综合判定：</strong><span class="{ws_cls}">{step2["verdict"]}</span></p>',
+    rows = [
+        ("主用神", f'{step1["zhu_yong_shen"]} · {step2["yong_shen_location"]}'),
+        ("辅助用神", step1["fu_zhu_yong_shen"]),
+        ("月建", step2["yue_jian"]),
+        ("日辰", step2["ri_chen"]),
+        ("特殊状态", step2["special"]),
+        ("综合判定", f'<span class="{ws_cls}">{step2["verdict"]}</span>'),
     ]
-    if step1.get("note"):
-        parts.append(f'<p class="note">{step1["note"]}</p>')
-    return "\n".join(parts)
+    inner = "".join(
+        f'<div class="kv-row"><span class="kv-k">{k}</span><span class="kv-v">{v}</span></div>'
+        for k, v in rows
+    )
+    note = (
+        f'<div class="ys-note"><span class="ys-note-tag">取用说明</span>'
+        f'{render_text_with_emphasis(step1["note"])}</div>'
+        if step1.get("note") else ""
+    )
+    return f'<div class="detail-card">{inner}</div>{note}'
 
 
 def build_dong_bian_block(step3: dict) -> str:
     if not step3.get("dong_count"):
-        return "<p>本卦为静卦，无动变路径。</p>"
+        return '<div class="detail-card">本卦为静卦，无动变路径。</div>'
+    wei_map = {1: "初", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六"}
     parts = []
     for d in step3.get("dong_yao", []):
+        cn = wei_map.get(d["pos"], str(d["pos"]))
+        ct = str(d.get("change_type", ""))
+        p_cls = "dong-change-pill bad" if "克" in ct or "绝" in ct or "破" in ct else (
+            "dong-change-pill good" if "生" in ct or "进" in ct else "dong-change-pill"
+        )
         parts.append('<div class="dong-yao-card">')
-        cn = {1:'初',2:'二',3:'三',4:'四',5:'五',6:'上'}.get(d["pos"], d["pos"])
-        parts.append(f'<h3>{cn}爻 {d["liu_qin"]}{d["di_zhi"]} 发动</h3>')
-        parts.append(f'<p><strong>化为：</strong>{d["bian_liu_qin"]}{d["bian_di_zhi"]}</p>')
-        parts.append(f'<p><strong>角色：</strong>{d["role"]}</p>')
-        parts.append(f'<p><strong>变化性质：</strong>{d["change_type"]}</p>')
-        parts.append(f'<p><strong>影响：</strong>{d["effect"]}</p>')
+        parts.append(
+            f'<h3>{cn}爻 {d["liu_qin"]}{d["di_zhi"]} 发动 → 化{d["bian_liu_qin"]}{d["bian_di_zhi"]}'
+            f'<span class="{p_cls}">{ct}</span></h3>'
+        )
+        parts.append(f'<p><strong>角色：</strong>{render_text_with_emphasis(d["role"])}</p>')
+        parts.append(f'<p><strong>影响：</strong>{render_text_with_emphasis(d["effect"])}</p>')
         parts.append('</div>')
-    parts.append(f'<p><strong>特殊格局：</strong>{render_text_with_emphasis(step3["pattern"])}</p>')
+    if step3.get("pattern"):
+        parts.append('<p class="note">注：本卦特殊格局与合局详析见上方「特殊格局」板块，此处不再重复罗列。</p>')
     return "\n".join(parts)
 
 
 def build_chain_block(step3: dict) -> str:
     if not step3.get("dong_count"):
         return ""
-    chain = step3.get("chain", "")
+    chain = str(step3.get("chain", "") or "").strip()
     if not chain:
         return ""
-    import re
-    chain_v = re.sub(r'(→|‖|←|↗|↘|↖|↙)', r'<span class="arrow">\1</span>', chain)
-    chain_v = re.sub(r'(回头克|回头生|克|生)', r'<span class="arrow-back">\1</span>', chain_v)
-    return f'<h2>生克链条</h2>\n<div class="chain-box">{chain_v}</div>'
+    nodes = [n.strip() for n in re.split(r"\s*→\s*", chain) if n.strip()]
+    rendered_nodes = []
+    for idx, node in enumerate(nodes):
+        safe = html.escape(node)
+        # Only highlight exact compound terms, NEVER isolated 生/克 inside words like 长生/生扶
+        safe = safe.replace("回头克", '<strong class="ke">回头克</strong>')
+        safe = safe.replace("回头生", '<strong class="sheng">回头生</strong>')
+        rendered_nodes.append(f'<span class="chain-node">{safe}</span>')
+        if idx < len(nodes) - 1:
+            rendered_nodes.append('<span class="chain-arrow">→</span>')
+    return f'<h2>生克链条</h2>\n<div class="chain-flow">{"".join(rendered_nodes)}</div>'
 
 
 def build_shi_ying_block(step4: dict) -> str:
-    return "\n".join([
-        f'<p><strong>世爻：</strong>{step4["shi"]}</p>',
-        f'<p><strong>应爻：</strong>{step4["ying"]}</p>',
-        f'<p><strong>关系：</strong>{step4["relation"]}</p>',
-        f'<p><strong>用神与世应：</strong>{step4["yong_shi_ying"]}</p>',
-        f'<p><strong>刑害检测：</strong>{step4["xing_hai"]}</p>',
-    ])
+    rows = [
+        ("世爻", step4["shi"]),
+        ("应爻", step4["ying"]),
+        ("世应关系", step4["relation"]),
+        ("用神与世应", step4["yong_shi_ying"]),
+        ("刑害检测", step4["xing_hai"]),
+    ]
+    inner = "".join(
+        f'<div class="kv-row"><span class="kv-k">{k}</span><span class="kv-v">{render_text_with_emphasis(v)}</span></div>'
+        for k, v in rows
+    )
+    return f'<div class="detail-card">{inner}</div>'
+
+
+def _format_shou_label(kind: str, raw_label: str) -> str:
+    lbl = str(raw_label or "").strip()
+    if not lbl:
+        return f"{kind}："
+    if "爻" in lbl or "临" in lbl:
+        return f"{kind}六神（{lbl}）："
+    return f"{kind}临{lbl}："
 
 
 def build_liu_shou_block(step5: dict) -> str:
     return "\n".join([
-        "<ul>",
-        f'<li><strong>用神临{step5["yong_shen_shou"]}：</strong>{step5["yong_shen_shou_xiang"]}</li>',
-        f'<li><strong>动爻临{step5["dong_yao_shou"]}：</strong>{step5["dong_yao_shou_xiang"]}</li>',
+        '<ul class="shou-list">',
+        f'<li><strong>{_format_shou_label("用神", step5["yong_shen_shou"])}</strong>{render_text_with_emphasis(step5["yong_shen_shou_xiang"])}</li>',
+        f'<li><strong>{_format_shou_label("动爻", step5["dong_yao_shou"])}</strong>{render_text_with_emphasis(step5["dong_yao_shou_xiang"])}</li>',
         "</ul>",
         '<p class="note">六神兽不单独断吉凶，仅供修饰参考。</p>',
     ])
 
 
+def _render_yq_items(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if any(m in raw for m in ("①", "②", "③")):
+        parts = [p.strip().rstrip("；;") for p in re.split(r"(?=[①②③④⑤⑥⑦⑧⑨⑩])", raw) if p.strip()]
+        if len(parts) > 1:
+            lis = "".join(f"<li>{render_text_with_emphasis(p)}</li>" for p in parts)
+            return f'<ul class="yq-items">{lis}</ul>'
+    return f"<p>{render_text_with_emphasis(raw)}</p>"
+
+
 def build_ying_qi_block(step6: dict) -> str:
-    parts = [
-        f'<p><strong>匹配法则：</strong>{render_text_with_emphasis(step6["matched_rule"])}</p>',
-        f'<p><strong>综合窗口：</strong>{render_text_with_emphasis(step6["window"])}</p>',
-        f'<p><strong>依据：</strong>{render_text_with_emphasis(step6["detail"])}</p>',
+    rows = [
+        ("匹配法则", step6["matched_rule"]),
+        ("综合窗口", step6["window"]),
+        ("推算依据", step6["detail"]),
     ]
+    inner = "".join(
+        f'<div class="kv-row"><span class="kv-k">{k}</span><span class="kv-v">{render_text_with_emphasis(v)}</span></div>'
+        for k, v in rows
+    )
+    parts = [f'<div class="detail-card">{inner}</div>']
     layers = step6.get("layers")
     if isinstance(layers, dict):
         main = normalize_layer_text(layers.get("main"))
         auxiliary = normalize_layer_text(layers.get("auxiliary"))
         risk = normalize_layer_text(layers.get("risk"))
         if main or auxiliary or risk:
-            parts.append('<div class="step-full yingqi-layers">')
-            parts.append(f'<p><strong>主应期：</strong>{render_text_with_emphasis(main)}</p>')
-            parts.append(f'<p><strong>辅助节点：</strong>{render_text_with_emphasis(auxiliary)}</p>')
-            parts.append(f'<p><strong>风险窗口：</strong>{render_text_with_emphasis(risk)}</p>')
+            parts.append('<div class="yingqi-layers">')
+            if main:
+                parts.append(f'<div class="yq-layer yq-main"><div class="yq-head">主应期</div>{_render_yq_items(main)}</div>')
+            if auxiliary:
+                parts.append(f'<div class="yq-layer yq-aux"><div class="yq-head">辅助节点</div>{_render_yq_items(auxiliary)}</div>')
+            if risk:
+                parts.append(f'<div class="yq-layer yq-risk"><div class="yq-head">风险窗口</div>{_render_yq_items(risk)}</div>')
             parts.append('</div>')
     return "\n".join(parts)
 
 
+def load_gua_plain_db() -> dict:
+    """加载本地 64 卦《周易》原文与通俗短释 JSON（离线零依赖）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "64-gua-plain.json"),
+        os.path.join(here, "..", "references", "64-gua-plain.json"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+    return {}
+
+
+
 def build_final_block(step7: dict) -> str:
+    verdict_html = f'<div class="final-verdict">{render_markdown_block(step7["final_verdict"])}</div>'
     trend = step7.get("trend", "")
     advice = step7.get("action_advice", "")
     if trend and advice:
         return (
-            '<div class="split-grid">'
-            f'<div class="trend-card"><h3>📈 趋势推演</h3><p>{trend}</p></div>'
-            f'<div class="advice-card"><h3>💡 行动建议</h3><p>{advice}</p></div>'
+            verdict_html
+            + '<div class="split-grid">'
+            f'<div class="trend-card"><h3>趋势推演</h3>{render_markdown_block(trend)}</div>'
+            f'<div class="advice-card"><h3>行动建议</h3>{render_markdown_block(advice)}</div>'
             '</div>'
-            f'<div class="final-verdict">{step7["final_verdict"]}</div>'
         )
-    return f'<div class="final-verdict">{step7["final_verdict"]}</div>'
+    return verdict_html
 
 
 STEP_NAMES = {
@@ -1329,11 +3323,7 @@ STEP_NAMES = {
 
 
 def build_md_full_block(md_full: dict) -> str:
-    """渲染「解卦过程全文」附录板块：逐字展示各步骤 md 原文（pre-wrap）。
-
-    md_full 缺失或为空时返回空字符串（板块自动隐藏，不报错）。
-    传入的 md_full 已由 build_client_view() 剥离内部流程痕迹。
-    """
+    """渲染默认折叠的「解卦过程全文」附录板块，并把 Markdown 渲染为干净 HTML。"""
     if not md_full:
         return ""
     sections = []
@@ -1346,17 +3336,19 @@ def build_md_full_block(md_full: dict) -> str:
         sections.append(
             '<div class="md-full-section">'
             f'<h3>{name}</h3>'
-            f'<div class="step-full">{render_text_with_emphasis(content)}</div>'
+            f'<div class="step-full">{render_markdown_block(content)}</div>'
             '</div>'
         )
     if not sections:
         return ""
     return (
-        '<h2>📜 解卦过程全文</h2>'
-        '<p class="md-full-intro">以下为本次解卦各步骤的完整分析原文，供复核推理过程。'
-        '流程性记录（参考资料目录、自我检查痕迹、复核意见等）已移入文末'
-        '「🔧 技术留痕」，不影响阅读，需要时展开即可。</p>'
+        '<div id="sec-mdfull"><details class="collapsible-box">'
+        '<summary>解卦过程全文附录（默认收起 · 点击展开复核）</summary>'
+        '<div class="collapsible-body">'
+        '<p class="md-full-intro">以下为本次解卦各步骤的完整分析原文，供复核推理细节。'
+        '流程性记录已移入文末「技术留痕」。</p>'
         + "\n".join(sections)
+        + '</div></details></div>'
     )
 
 
@@ -1388,14 +3380,14 @@ def build_tech_trail_block(fragments: dict, verify_raw: str = "") -> str:
     if not sections and not verify_block:
         return ""
     return (
-        '<details class="tech-trail">'
-        '<summary>🔧 技术留痕（默认收起 · 非断语，问卦人可跳过）</summary>'
+        '<div id="sec-tech"><details class="tech-trail">'
+        '<summary>技术留痕（默认收起 · 非断语，问卦人可跳过）</summary>'
         '<p class="tech-trail-note">以下为解卦流程的内部执行记录——各步参考资料加载清单、'
         '流程门禁与自检痕迹、独立审查报告原文、修正记录等。它们用于复核流程是否按规执行，'
         '与卦理断语无关；展开查看仅作留痕，不影响上方任何结论。</p>'
         + "".join(sections)
         + verify_block
-        + '</details>'
+        + '</details></div>'
     )
 
 
@@ -1432,6 +3424,32 @@ def generate(data: dict, output_path: str) -> str:
 
     # 日空/月空分开展示（v1.8.2：支持独立字段与旧合并字符串两种格式）
     day_kong, yue_kong = split_kong_wang(meta)
+    gz = meta.get("ganzhi")
+    if not gz and output_path:
+        sibling = os.path.join(os.path.dirname(os.path.abspath(output_path)), "paipan_result.json")
+        if os.path.exists(sibling):
+            try:
+                with open(sibling, "r", encoding="utf-8") as pf:
+                    gz = json.load(pf).get("ganzhi")
+            except Exception:
+                gz = None
+    if isinstance(gz, dict) and all(gz.get(k) for k in ("year", "month", "day", "hour")):
+        ganzhi_display = (
+            '<span class="gz-strip">'
+            + f'<span class="gz-pillar">{render_gz_chips(gz["year"])}<span class="gz-unit">年</span></span>'
+            + f'<span class="gz-pillar">{render_gz_chips(gz["month"])}<span class="gz-unit">月</span></span>'
+            + f'<span class="gz-pillar">{render_gz_chips(gz["day"])}<span class="gz-unit">日</span></span>'
+            + f'<span class="gz-pillar">{render_gz_chips(gz["hour"])}<span class="gz-unit">时</span></span>'
+            + '</span>'
+        )
+    elif isinstance(gz, str) and gz.strip():
+        ganzhi_display = html.escape(gz.strip())
+    else:
+        ganzhi_display = f'{meta["yue_jian"]}月 · {meta["ri_chen"]}日'
+    yue_jian_display = render_gz_chips(meta["yue_jian"], lg=True)
+    ri_chen_display = render_gz_chips(meta["ri_chen"], lg=True)
+    day_kong_display = f'<span class="kong-chip-row">{render_gz_chips(day_kong, kong=True)}</span>'
+    yue_kong_display = f'<span class="kong-chip-row">{render_gz_chips(yue_kong, kong=True)}</span>' 
 
     # 套餐徽章（frv：由 meta.edition 传入，SKILL.md 组装时固定填写「免费基础版」）
     edition = str(meta.get("edition", "")).strip()
@@ -1466,7 +3484,11 @@ def generate(data: dict, output_path: str) -> str:
     qualitative = s7["qualitative"]
     vcls = verdict_css_class(qualitative)
 
-    gua_panels_html = build_gua_panels(ben_lines, yao, meta.get("bian_gua") or "静卦", meta.get("ben_gua", ""))
+    # 合并进「卦象盘面」卡片的《周易》卦辞、大象、通俗白话与动爻爻辞
+    gua_plain_db = load_gua_plain_db()
+    gua_panels_html = build_gua_panels(
+        ben_lines, yao, meta.get("bian_gua") or "静卦", meta.get("ben_gua", ""), gua_plain_db
+    )
 
     # 自动检测特殊格局；展示层优先使用 step3.pattern 的人工深断文本，
     # 自动摘要只作为缺失深断时的兜底提示。
@@ -1484,11 +3506,10 @@ def generate(data: dict, output_path: str) -> str:
 
     # 页脚校验印记：只出一句人话，内部审查原文收进技术留痕
     if verify_raw.strip() and not find_internal_tokens(verify_raw):
-        verify_display = f"✅ {verify_raw.strip()}"
+        verify_display = f"✓ {verify_raw.strip()}"
     else:
         verify_display = (
-            "✅ 已通过独立校验：审查发现的问题已在解卦过程中逐一修正"
-            "（流程细节见文末「🔧 技术留痕」）"
+            "✓ 已通过独立校验（流程细节见文末「技术留痕」）"
         )
 
     html = HTML_TEMPLATE.format(
@@ -1497,10 +3518,15 @@ def generate(data: dict, output_path: str) -> str:
         question=meta["question"],
         date=meta["date"],
         lunar=meta.get("lunar", ""),
+        ganzhi_display=ganzhi_display,
         yue_jian=meta["yue_jian"],
         ri_chen=meta["ri_chen"],
         day_kong=day_kong,
         yue_kong=yue_kong,
+        yue_jian_display=yue_jian_display,
+        ri_chen_display=ri_chen_display,
+        day_kong_display=day_kong_display,
+        yue_kong_display=yue_kong_display,
         edition_badge=edition_badge,
         edition_class=edition_class,
         gua_panels_html=gua_panels_html,
@@ -1589,7 +3615,7 @@ def validate_json(data):
                     f"schema 从步骤 md 文件组装完整 JSON，再跑 --validate。"
                 )
 
-        # ── 特殊格局深断校验（frv v1.8.x：防「合则牵缠/冲则变动」式浅摘要混入交付）──
+        # ── 特殊格局深断校验（v1.9.x：防「合则牵缠/冲则变动」式浅摘要混入交付）──
         step3_pattern = str(s.get("step3", {}).get("pattern", "") or "")
         shallow_signatures = ("合则绊住", "合则牵缠", "冲则变动", "游魂不定", "归魂拘泥", "事有牵缠", "事多散乱")
         deep_markers = ("角色", "用神", "世应", "应期", "合化", "冲起", "冲破", "冲开", "冲散", "所强", "参与")
@@ -1600,7 +3626,7 @@ def validate_json(data):
                 "力量状态、对用神、对世应、应期、结果断语。"
             )
 
-        # ── 应期排序校验（frv v1.8.4：结构化三层，防主应期被辅助节点淹没）──
+        # ── 应期排序校验（v1.9.4：结构化三层，防主应期被辅助节点淹没）──
         step6 = s.get("step6", {}) if isinstance(s.get("step6", {}), dict) else {}
         step6_text = "\n".join(str(step6.get(k, "") or "") for k in ("matched_rule", "window", "detail", "unit"))
         layers = step6.get("layers")
@@ -1970,78 +3996,89 @@ def detect_patterns(ben_lines, yao_list, meta):
     return patterns
 
 
-def build_patterns_section(patterns, step3_pattern=""):
-    """构建特殊格局 HTML 板块。
+def _render_pattern_deep_html(text: str) -> str:
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    out = []
+    kv_buf = []
 
-    frv v1.8.x 深断规则：优先展示 step3.pattern 中由解卦流程写出的深断文本。
-    自动检测摘要只用于兜底，避免报告首页用模板短句替代真正分析。
-    """
+    def flush_kv():
+        if not kv_buf:
+            return
+        rows = []
+        for k, v, is_concl in kv_buf:
+            cls = "pattern-kv conclusion" if is_concl else "pattern-kv"
+            rows.append(f'<div class="{cls}"><span class="pattern-kv-k">{html.escape(k)}</span><span class="pattern-kv-v">{render_text_with_emphasis(v)}</span></div>')
+        out.append(f'<div class="pattern-kv-list">{"".join(rows)}</div>')
+        kv_buf.clear()
+
+    for line in raw.split("\n"):
+        s = line.strip()
+        if not s:
+            continue
+        if re.match(r"^[一二三四五六七八九十]+、", s):
+            flush_kv()
+            out.append(f'<div class="pattern-head">{render_text_with_emphasis(s)}</div>')
+            continue
+        m_kv = re.match(r"^([①②③④⑤⑥⑦⑧⑨⑩][^：:]{1,8})[：:]\s*(.+)$", s)
+        if m_kv:
+            k_txt = re.sub(r"^[①②③④⑤⑥⑦⑧⑨⑩]\s*", "", m_kv.group(1)).strip()
+            v_txt = m_kv.group(2).rstrip("；;").strip()
+            is_concl = m_kv.group(1).startswith("⑩")
+            kv_buf.append((k_txt, v_txt, is_concl))
+            continue
+        flush_kv()
+        out.append(f'<p>{render_text_with_emphasis(s)}</p>')
+    flush_kv()
+    return "\n".join(out)
+
+
+def build_patterns_section(patterns, step3_pattern=""):
+    """构建特殊格局 HTML 板块。"""
     deep_text = str(step3_pattern or "").strip()
     if deep_text and deep_text not in {"无", "无特殊格局", "本卦未检测到明显特殊格局。"}:
-        rendered = render_text_with_emphasis(deep_text)
+        rendered = _render_pattern_deep_html(deep_text)
         return (
             '<h2>特殊格局</h2>\n'
-            '<p class="md-full-intro">以下为卦中特殊格局的逐项解读：成局与否由排盘自动识别，'
-            '吉凶落到何事则由卦理逐条说透。</p>\n'
-            f'<div class="step-full pattern-deep">{rendered}</div>'
+            '<p class="section-intro">成局与否由排盘自动识别，以下逐项拆解其对本事的真实影响。</p>\n'
+            f'<div class="pattern-card">{rendered}</div>'
         )
-
     if not patterns:
-        return "<p>本卦未检测到明显特殊格局。</p>"
-    
-    css_map = {
-        "sanhui-cheng": "background:#e8f5e9;border-left:4px solid #2e7d32;",
-        "sanhui-shi-kong": "background:#fff8e1;border-left:4px solid #f9a825;",
-        "sanhui-shi": "background:#fff8e1;border-left:4px solid #f9a825;",
-        "liuhe": "background:#e3f2fd;border-left:4px solid #1565c0;",
-        "liuchong": "background:#fbe9e7;border-left:4px solid #c62828;",
-        "fuyin": "background:#fff3e0;border-left:4px solid #e65100;",
-        "fanyin": "background:#fce4ec;border-left:4px solid #ad1457;",
-    }
-    
-    parts = ['<h2>特殊格局</h2>']
+        return '<h2>特殊格局</h2>\n<div class="detail-card">本卦未检测到明显特殊格局。</div>'
+    parts = ['<h2>特殊格局</h2>', '<div class="pattern-card">']
     for p in patterns:
-        style = css_map.get(p["css"], "background:#fff;border-left:4px solid #9e9e9e;")
         level = f'<span class="badge">{p["level"]}</span>' if p["level"] else ""
-        parts.append(f'<div style="{style}padding:14px 18px;margin-bottom:10px;border-radius:0 6px 6px 0;"><strong>{p["name"]}</strong>{level}<p style="margin-top:6px;">{p["detail"]}</p></div>')
+        parts.append(f'<div class="pattern-head">{p["name"]}{level}</div><p>{p["detail"]}</p>')
+    parts.append('</div>')
     return "\n".join(parts)
 
 
 def build_shensha_section(meta, yao_list):
-    """构建神煞 HTML 板块"""
+    """构建简洁整齐的神煞 HTML 板块"""
     top_shensha = meta.get("shensha")
     yao_shensha = any(y.get("shensha") for y in yao_list)
-    
     if not top_shensha and not yao_shensha:
-        return ""  # 无神煞数据，不展示此板块
-    
-    parts = ['<h2>神煞</h2>']
-    
-    # 顶层神煞
-    if top_shensha:
-        parts.append('<h3>全局神煞</h3>')
-        items = []
-        for name, dz_list in top_shensha.items():
-            dz_str = "、".join(dz_list)
-            items.append(f'<span style="display:inline-block;background:#f5f0e8;border:1px solid #d4c5b2;border-radius:4px;padding:4px 10px;margin:3px;"><strong>{name}</strong>：{dz_str}</span>')
-        parts.append(''.join(items))
-    
-    # 每爻神煞
-    if yao_shensha:
-        parts.append('<h3 style="margin-top:16px;">各爻神煞</h3>')
-        sorted_yao = sorted(yao_list, key=lambda y: y["pos"], reverse=True)
-        for y in sorted_yao:
-            ss = y.get("shensha", [])
-            if not ss:
-                continue
-            wei_map = {6:"六爻",5:"五爻",4:"四爻",3:"三爻",2:"二爻",1:"初爻"}
-            ss_str = "　".join(ss)
-            parts.append(f'<p style="margin:4px 0;"><strong>{wei_map[y["pos"]]}</strong> {y["liu_qin"]}{y["di_zhi"]}：{ss_str}</p>')
-    
-    # 无数据
-    if not top_shensha and not any(y.get("shensha") for y in yao_list):
         return ""
-    
+    key_ss = {"天乙贵人", "天喜", "桃花", "驿马", "禄神", "文昌"}
+    parts = ['<h2>神煞</h2>', '<div class="shensha-grid">']
+    if top_shensha:
+        chips = "".join(
+            f'<span class="ss-chip{" key" if n in key_ss else ""}"><strong>{n}</strong>：{("、".join(dz))}</span>'
+            for n, dz in top_shensha.items()
+        )
+        parts.append(f'<div class="shensha-row"><div class="shensha-label">全局神煞</div><div class="shensha-chips">{chips}</div></div>')
+    if yao_shensha:
+        wei_map = {6: "六爻", 5: "五爻", 4: "四爻", 3: "三爻", 2: "二爻", 1: "初爻"}
+        for y in sorted(yao_list, key=lambda x: x["pos"], reverse=True):
+            ss = y.get("shensha", [])
+            label = f'{wei_map[y["pos"]]} {y["liu_qin"]}{y["di_zhi"]}'
+            if ss:
+                chips = "".join(
+                    f'<span class="ss-chip{" key" if n in key_ss else ""}">{n}</span>' for n in ss
+                )
+            else:
+                chips = '<span class="ss-none">无</span>'
+            parts.append(f'<div class="shensha-row"><div class="shensha-label">{label}</div><div class="shensha-chips">{chips}</div></div>')
+    parts.append('</div>')
     return "\n".join(parts)
 
 
@@ -2058,6 +4095,27 @@ WXS_CLS = {"木": "wxs-mu", "火": "wxs-huo", "土": "wxs-tu", "金": "wxs-jin",
 STATE_ORDER = ["旺", "相", "休", "囚", "死"]  # 展示顺序：能量从高到低
 
 
+GANZHI_WX_CLS = {
+    "甲": "bg-mu", "乙": "bg-mu", "寅": "bg-mu", "卯": "bg-mu",
+    "丙": "bg-huo", "丁": "bg-huo", "巳": "bg-huo", "午": "bg-huo",
+    "戊": "bg-tu", "己": "bg-tu", "辰": "bg-tu", "戌": "bg-tu", "丑": "bg-tu", "未": "bg-tu",
+    "庚": "bg-jin", "辛": "bg-jin", "申": "bg-jin", "酉": "bg-jin",
+    "壬": "bg-shui", "癸": "bg-shui", "亥": "bg-shui", "子": "bg-shui",
+}
+
+
+def render_gz_chips(text: str, kong: bool = False, lg: bool = False) -> str:
+    """将干支字符渲染为五行五色徽章（实块=实气，虚线镂空=空亡）。"""
+    out = []
+    for ch in str(text or ""):
+        cls = GANZHI_WX_CLS.get(ch)
+        if not cls:
+            continue
+        extra = (" is-kong" if kong else "") + (" lg" if lg else "")
+        out.append(f'<span class="wx-chip {cls}{extra}">{html.escape(ch)}</span>')
+    return "".join(out) or html.escape(str(text or "—"))
+
+
 def build_wang_shuai_block(meta: dict) -> str:
     """旺相休囚死板块：按能量从高到低（旺相休囚死）展示五行之气在月令下的流转。
 
@@ -2070,11 +4128,12 @@ def build_wang_shuai_block(meta: dict) -> str:
     states = {month_wx: "旺", WX_SHENG[month_wx]: "相", WX_SHENG_WO[month_wx]: "休",
               WX_KE_WO[month_wx]: "囚", WX_KE[month_wx]: "死"}
     cards = "".join(
-        f'<div class="wxs-card {WXS_CLS[wx]}"><span class="wxs-name">{wx}</span>'
+        f'<div class="wxs-card {WXS_CLS[wx]}{" wxs-top" if states[wx] in ("旺","相") else ""}"><span class="wxs-name">{wx}</span>'
         f'<span class="wxs-state">{states[wx]}</span></div>'
         for wx in sorted(states, key=lambda w: STATE_ORDER.index(states[w])))
     return (f'<h2>旺相休囚死</h2>'
-            f'<p class="wxs-sub">{month_branch}月{month_wx}当令 · 当令者旺，令生者相，生令者休，克令者囚，令克者死</p>'
+            f'<div class="wxs-sub"><span class="wxs-lead">{month_branch}月{month_wx}当令</span>'
+            f'<span>当令者旺，令生者相，生令者休，克令者囚，令克者死</span></div>'
             f'<div class="wxs-row">{cards}</div>')
 
 

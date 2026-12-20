@@ -148,6 +148,7 @@ python <skill_dir>/scripts/check_report_language.py "{卦例目录}/liuyao-repor
 | ri_chen | string | ✅ | 日辰地支，如 "未" |
 | kong_wang | string | ✅ | **日空**（日柱旬空地支），如 "寅卯"；🈳 与月空分开填写，**禁止合并成"日空寅卯, 月空巳午"** |
 | yue_kong | string | ✅ | **月空**（月柱旬空地支），如 "辰巳"；🚨 **月柱必有旬空，不得省略**——最多与日空相同（日月同旬），也须单独填写（v1.7.2：HTML 信息条「日空」「月空」分开展示） |
+| ganzhi | object | 可选 | 四柱干支 `{"year":"丙午","month":"庚子","day":"戊辰","hour":"癸丑"}`；缺失时生成器自动尝试读取输出目录同级的 `paipan_result.json` |
 | edition | string | ✅ | **套餐版本标识**（v1.7.3）：frv 固定「免费基础版」；HTML 标题下套餐徽章据此渲染，禁止填错 |
 
 ### 2.3 `yao` 数组
@@ -266,6 +267,7 @@ python <skill_dir>/scripts/check_report_language.py "{卦例目录}/liuyao-repor
 | `ri_chen` | `meta.ri_chen` | 直取 |
 | `kong_wang`（**list** `["午","未"]`） | `meta.kong_wang`（string，**日空**） | `"".join(...)` → `"午未"`；**只放日空** |
 | `yue_xunkong`（**list**） | `meta.yue_kong`（string，**月空**） | `"".join(...)`；**与日空分开字段，禁止合并成"日空X, 月空Y"** |
+| `ganzhi`（**object**） | `meta.ganzhi`（可选） | 直取；若省略，生成器自动回退读取同目录 `paipan_result.json` |
 | （固定值） | `meta.edition` | frv 固定填 `"免费基础版"` |
 | `lines[*].kong_wang`（`""`/`"日空"`/`"月空"`/`"日空月空"`） | `yao[*].special_tags`（string[]） | 含「日空」→ 加 `"日空"`；含「月空」→ 加 `"月空"`；标记为旬空但无日/月限定 → 加 `"旬空"`；无则 `[]`。月破等其它标记同样并入本数组 |
 | `lines[*]` 各字段 | `yao[*]` | `pos`/`liu_qin`/`di_zhi`/`wu_xing`/`shi_ying`/`liu_shou`/`dong` 直取；`bian_yao.{di_zhi,liu_qin}` → `bian_di_zhi`/`bian_liu_qin`；`fu_shen` 直取 |
@@ -566,3 +568,9 @@ HTML 报告生成后，必须执行以下验证：
 - 动爻标记：[X] 处
 - 校验状态：✅ 通过 / ⚠️ 警告
 ```
+
+---
+
+## 本地《周易》卦爻辞数据
+
+生成器自动读取离线静态文件 `references/64-gua-plain.json`（含 64 卦卦辞、大象、384 条爻辞与通俗短释），将其融入三栏卦象盘面与动爻爻辞参考条。全程纯基础 CSS 与本机系统字体，无任何外部网络依赖。
