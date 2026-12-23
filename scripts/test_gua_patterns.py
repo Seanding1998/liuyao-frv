@@ -1232,6 +1232,55 @@ def test_zishi_block(failures):
     print("  24 小时边界 + 分段/跨日跨年丑时时刻 + CLI 退出码 4 阻断、4 类放行路径与孕产门禁优先已执行")
 
 
+def test_an_dong_activation(failures):
+    """暗动可激活三合/三会局（并排除月破+日冲=日破，仅限日空冲空）。"""
+    print("\n=== 测试 13：暗动激活三合/三会 ===")
+
+    lines_sanhe = [
+        make_line(1, "亥"),
+        make_line(2, "卯"),
+        make_line(3, "未"),
+        make_line(4, "子"),
+        make_line(5, "丑"),
+        make_line(6, "巳"),
+    ]
+    r1 = detect_patterns(lines_sanhe, "", "", month_branch="寅", ri_chen="酉")
+    if not r1["sanhe_ju"] or r1["sanhe_ju"][0]["status"] != "成局" or "暗动激活2" not in r1["sanhe_ju"][0]["activation"]:
+        failures.append(f"  ✗ 暗动激活三合局失败：{r1['sanhe_ju']}")
+    if r1["sanhe_ju"] and r1["sanhe_ju"][0].get("an_dong_positions") != [2]:
+        failures.append(f"  ✗ an_dong_positions 应为 [2]：{r1['sanhe_ju']}")
+
+    lines_sanhui = [
+        make_line(1, "寅"),
+        make_line(2, "卯"),
+        make_line(3, "辰"),
+        make_line(4, "午"),
+        make_line(5, "未"),
+        make_line(6, "巳"),
+    ]
+    r2 = detect_patterns(lines_sanhui, "", "", month_branch="丑", ri_chen="酉")
+    if not r2["sanhui_ju"] or r2["sanhui_ju"][0]["status"] != "三会之势":
+        failures.append(f"  ✗ 休囚日破不应暗动激活三会：{r2['sanhui_ju']}")
+
+    lines_sanhui_kong = [
+        make_line(1, "寅"),
+        make_line(2, "卯", kong_wang="日空"),
+        make_line(3, "辰"),
+        make_line(4, "午"),
+        make_line(5, "未"),
+        make_line(6, "巳"),
+    ]
+    r3 = detect_patterns(lines_sanhui_kong, "", "", month_branch="丑", ri_chen="酉")
+    if not r3["sanhui_ju"] or r3["sanhui_ju"][0]["status"] != "成局" or "暗动激活2" not in r3["sanhui_ju"][0]["activation"]:
+        failures.append(f"  ✗ 旬空逢日冲暗动激活三会失败：{r3['sanhui_ju']}")
+
+    r4 = detect_patterns(lines_sanhe, "", "", month_branch="酉", ri_chen="酉")
+    if r4["sanhe_ju"] and r4["sanhe_ju"][0].get("an_dong_positions"):
+        failures.append(f"  ✗ 月破再逢日冲应为日破，不应计入暗动：{r4['sanhe_ju']}")
+
+    print("  三合暗动激活 + 三会旬空暗动激活 + 休囚/月破日破反例，共 4 用例")
+
+
 def main():
     failures = []
 
@@ -1249,6 +1298,7 @@ def main():
     test_coin_edge_void(failures)
     test_time_rng(failures)
     test_zishi_block(failures)
+    test_an_dong_activation(failures)
 
     if failures:
         print(f"\n❌ 失败 {len(failures)} 项:")
@@ -1256,7 +1306,7 @@ def main():
             print(f)
         sys.exit(1)
     else:
-        print(f"\n✅ 全部 14 类测试通过。")
+        print(f"\n✅ 全部 15 类测试通过。")
         sys.exit(0)
 
 

@@ -384,11 +384,30 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
     dong_count = len(dong_lines)
     dong_set = {l["di_zhi"] for l in dong_lines}
 
-    def _activation_of(dong_positions, group_tuple, month_branch, ri_chen):
-        """激活源：动爻 / 日月入组。返回 (是否激活, 说明文本)。"""
+    _SHENG_MAP = {"木": "火", "火": "土", "土": "金", "金": "水", "水": "木"}
+    _CHONG_SET = {frozenset(p) for p in DIZHI_LIUCHONG_PAIRS}
+    _month_wx = DIZHI_TO_WUXING.get(month_branch, "") if month_branch else ""
+
+    def _is_an_dong(l):
+        if l.get("dong") or not ri_chen:
+            return False
+        dz = l.get("di_zhi", "")
+        if frozenset((ri_chen, dz)) not in _CHONG_SET:
+            return False
+        if month_branch and frozenset((month_branch, dz)) in _CHONG_SET:
+            return False  # 月破再逢日冲 -> 日破，非暗动
+        if "日空" in str(l.get("kong_wang", "")):
+            return True
+        wx = l.get("wu_xing") or DIZHI_TO_WUXING.get(dz, "")
+        return bool(_month_wx and wx and (wx == _month_wx or _SHENG_MAP.get(_month_wx) == wx))
+
+    def _activation_of(dong_positions, group_tuple, month_branch, ri_chen, an_dong_positions=None):
+        """激活源：动爻 / 暗动 / 日月入组。返回 (是否激活, 说明文本)。"""
         parts = []
         if dong_positions:
             parts.append("动爻" + ",".join(str(p) for p in dong_positions))
+        if an_dong_positions:
+            parts.append("暗动激活" + ",".join(str(p) for p in an_dong_positions))
         sm = [s for s in (month_branch, ri_chen) if s and s in group_tuple]
         if sm:
             parts.append("日月入组(" + "/".join(sm) + ")")
@@ -405,11 +424,12 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
         group_tuple = tuple(group)
         group_lines = [l for l in lines if l["di_zhi"] in group]
         dong_positions = [l["pos"] for l in group_lines if l["dong"]]
+        an_dong_positions = [l["pos"] for l in group_lines if _is_an_dong(l)]
         sun_moon_in_group = (month_branch in group) or (ri_chen in group)
         kong_positions = [l["pos"] for l in group_lines if l.get("kong_wang")]
         has_kong = bool(kong_positions)
         activated, activation = _activation_of(
-            dong_positions, group_tuple, month_branch, ri_chen)
+            dong_positions, group_tuple, month_branch, ri_chen, an_dong_positions)
 
         if len(dong_positions) == 3:
             status = "严格成局"          # 三会最高档：三爻全动
@@ -441,6 +461,7 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
             "activation": activation,
             "void_trigger": void_trigger,
             "dong_positions": dong_positions,
+            "an_dong_positions": an_dong_positions,
             "kong_positions": kong_positions,
             "sun_moon_in_group": sun_moon_in_group,
             "has_kong": has_kong,
@@ -455,6 +476,7 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
         missing_in_gua = [dz for dz in group_tuple if dz not in dizhi_set]
         group_lines = [l for l in lines if l["di_zhi"] in group_tuple]
         dong_positions = [l["pos"] for l in group_lines if l["dong"]]
+        an_dong_positions = [l["pos"] for l in group_lines if _is_an_dong(l)]
         kong_positions = [l["pos"] for l in group_lines if l.get("kong_wang")]
         has_kong = bool(kong_positions)
         has_dong = bool(dong_positions)
@@ -463,19 +485,19 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
             and missing_in_gua[0] in (month_branch, ri_chen)
         )
         activated, activation = _activation_of(
-            dong_positions, group_tuple, month_branch, ri_chen)
+            dong_positions, group_tuple, month_branch, ri_chen, an_dong_positions)
 
         status = ""
         subtype = ""
         missing = ""
         if len(present_in_gua) == 3 or sun_moon_fills:
             # 三字俱全（三爻在卦，或二字＋日月补足缺字）
-            # 激活源＝动爻 或 日月入组 → 成局；全静且日月不入组 → 虚合
+            # 激活源＝动爻 / 暗动 / 日月入组 → 成局；全静且日月不入组 → 虚合
             missing = missing_in_gua[0] if missing_in_gua else ""
             status = "成局" if activated else "虚合"
         elif len(present_in_gua) == 2:
-            if has_dong:
-                # 半合：二字现 + 含动爻（未达三字，非成局档）
+            if has_dong or an_dong_positions:
+                # 半合：二字现 + 含动爻或暗动（未达三字，非成局档）
                 status = "半合"
                 present_set = set(present_in_gua)
                 if present_set == {g0, g1}:
@@ -503,6 +525,7 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
             "activation": activation,
             "void_trigger": void_trigger,
             "dong_positions": dong_positions,
+            "an_dong_positions": an_dong_positions,
             "kong_positions": kong_positions,
             "missing": missing,
             "sun_moon_fills": sun_moon_fills,
