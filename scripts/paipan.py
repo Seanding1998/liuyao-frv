@@ -517,6 +517,20 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
             void_trigger = ("局中一字旬空且全静、日月不入组：待该字值日/值月"
                             "（＝日月入卦）即成局")
 
+        # 仅当半合且未由日月补字时，提示已动爻变出缺字的候选来源（保留原 status 与 missing，避免重复计局）
+        bian_yao_fill_candidates = []
+        if status == "半合" and missing and not sun_moon_fills:
+            for l in dong_lines:
+                bian = l.get("bian_yao")
+                if bian and bian.get("di_zhi") == missing:
+                    pos = l["pos"]
+                    bian_yao_fill_candidates.append({
+                        "pos": pos,
+                        "from_di_zhi": l["di_zhi"],
+                        "bian_di_zhi": missing,
+                        "trigram": "内卦" if pos <= 3 else "外卦",
+                    })
+
         sanhe.append({
             "group": g0 + g1 + g2,
             "wuxing": wx,
@@ -529,6 +543,7 @@ def detect_patterns(lines, ben_gua_attr, bian_gua_attr, month_branch="", ri_chen
             "kong_positions": kong_positions,
             "missing": missing,
             "sun_moon_fills": sun_moon_fills,
+            "bian_yao_fill_candidates": bian_yao_fill_candidates,
         })
 
     # ── 地支六合：卦中任意两爻地支成合 ──

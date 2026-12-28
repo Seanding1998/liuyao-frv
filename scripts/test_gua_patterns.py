@@ -547,8 +547,72 @@ def test_sanhe_ju(failures):
         )
     case_count += 1
 
+    # 变爻补字候选提示（Issue #4）：保留原 status/missing，仅半合且未日月补字时提示动爻变支
+    def _mk_bian_lines(changes):
+        out = []
+        for i, z in enumerate("巳卯丑未巳卯", 1):
+            is_dong = i in changes
+            l = make_line(i, z, dong=is_dong, bian_di_zhi=changes.get(i) if is_dong else None)
+            out.append(l)
+        return out
+
+    # 用例 1：外卦四、六动，四爻未化亥、六爻卯化未（丑月）→ 半合缺亥，候选命中 4 爻外卦
+    r_cand_outer = detect_patterns(_mk_bian_lines({4: "亥", 6: "未"}), "", "", "丑", "戌")
+    m_cand_outer = [s for s in r_cand_outer["sanhe_ju"] if s["group"] == "亥卯未"]
+    exp_outer = [{"pos": 4, "from_di_zhi": "未", "bian_di_zhi": "亥", "trigram": "外卦"}]
+    if (not m_cand_outer or m_cand_outer[0]["status"] != "半合"
+            or m_cand_outer[0]["missing"] != "亥"
+            or m_cand_outer[0]["sun_moon_fills"] is not False
+            or m_cand_outer[0].get("bian_yao_fill_candidates") != exp_outer):
+        failures.append(f"  ✗ 变爻补字候选（外卦）失败：{m_cand_outer}")
+    case_count += 1
+
+    # 用例 2：仅六爻卯化子 → 无变爻补亥
+    r_cand_none = detect_patterns(_mk_bian_lines({6: "子"}), "", "", "丑", "戌")
+    m_cand_none = [s for s in r_cand_none["sanhe_ju"] if s["group"] == "亥卯未"]
+    if (not m_cand_none or m_cand_none[0]["status"] != "半合"
+            or m_cand_none[0].get("bian_yao_fill_candidates") != []):
+        failures.append(f"  ✗ 变爻补字候选（无匹配）失败：{m_cand_none}")
+    case_count += 1
+
+    # 用例 3：第一组改为亥月 → 日月已补成局，变爻候选为空不重复计局
+    r_cand_sm = detect_patterns(_mk_bian_lines({4: "亥", 6: "未"}), "", "", "亥", "戌")
+    m_cand_sm = [s for s in r_cand_sm["sanhe_ju"] if s["group"] == "亥卯未"]
+    if (not m_cand_sm or m_cand_sm[0]["status"] != "成局"
+            or m_cand_sm[0]["sun_moon_fills"] is not True
+            or m_cand_sm[0].get("bian_yao_fill_candidates") != []):
+        failures.append(f"  ✗ 变爻补字候选（日月已补不重复计局）失败：{m_cand_sm}")
+    case_count += 1
+
+    # 用例 4：内卦初、三动，初爻未化亥、三爻卯化未（丑月）→ 候选命中 1 爻内卦
+    lines_inner = [
+        make_line(1, "未", dong=True, bian_di_zhi="亥"),
+        make_line(2, "巳"),
+        make_line(3, "卯", dong=True, bian_di_zhi="未"),
+        make_line(4, "丑"),
+        make_line(5, "巳"),
+        make_line(6, "子"),
+    ]
+    r_cand_inner = detect_patterns(lines_inner, "", "", "丑", "戌")
+    m_cand_inner = [s for s in r_cand_inner["sanhe_ju"] if s["group"] == "亥卯未"]
+    exp_inner = [{"pos": 1, "from_di_zhi": "未", "bian_di_zhi": "亥", "trigram": "内卦"}]
+    if (not m_cand_inner or m_cand_inner[0]["status"] != "半合"
+            or m_cand_inner[0].get("bian_yao_fill_candidates") != exp_inner):
+        failures.append(f"  ✗ 变爻补字候选（内卦）失败：{m_cand_inner}")
+    case_count += 1
+
+    # 用例 5：静爻误带同位变支 → 严格排除，不进入候选
+    lines_static_bian = _mk_bian_lines({6: "未"})
+    lines_static_bian[3]["bian_yao"] = {"di_zhi": "亥"}  # 4 爻为静爻
+    r_cand_static = detect_patterns(lines_static_bian, "", "", "丑", "戌")
+    m_cand_static = [s for s in r_cand_static["sanhe_ju"] if s["group"] == "亥卯未"]
+    if (not m_cand_static or m_cand_static[0]["status"] != "半合"
+            or m_cand_static[0].get("bian_yao_fill_candidates") != []):
+        failures.append(f"  ✗ 变爻补字候选（静爻排除）失败：{m_cand_static}")
+    case_count += 1
+
     print(f"  成局 + 虚合 + 日月代动 + 半合日月补 + 3 种半合子型 + "
-          f"2 反例，共 {case_count} 用例")
+          f"2 反例 + 5 变爻补字候选，共 {case_count} 用例")
 
 
 
